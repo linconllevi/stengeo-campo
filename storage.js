@@ -1,0 +1,27 @@
+// Guarda tudo no aparelho (IndexedDB): kv = perfil e lista de lotes, visitas, arquivos = fotos e PDFs.
+let db;
+const abrir = () => (db ??= new Promise((ok, no) => {
+  const r = indexedDB.open('stengeo-campo', 1);
+  r.onupgradeneeded = () => {
+    r.result.createObjectStore('kv');
+    r.result.createObjectStore('visitas', { keyPath: 'id' });
+    r.result.createObjectStore('arquivos', { keyPath: 'id' }).createIndex('visita', 'visita');
+  };
+  r.onsuccess = () => ok(r.result);
+  r.onerror = () => { db = null; no(new Error('O navegador não liberou o armazenamento. Não use aba anônima.')); };
+}));
+async function tx(loja, modo, fn) {
+  const d = await abrir();
+  return new Promise((ok, no) => {
+    const t = d.transaction(loja, modo), r = fn(t.objectStore(loja));
+    t.oncomplete = () => ok(r?.result);
+    t.onerror = t.onabort = () => no(new Error(t.error?.name === 'QuotaExceededError' ? 'O celular está sem espaço. Libere espaço antes de continuar.' : 'Não foi possível salvar no aparelho.'));
+  });
+}
+export const get = k => tx('kv', 'readonly', s => s.get(k));
+export const set = (k, v) => tx('kv', 'readwrite', s => s.put(v, k));
+export const todos = loja => tx(loja, 'readonly', s => s.getAll());
+export const ler = (loja, id) => tx(loja, 'readonly', s => s.get(id));
+export const salvar = (loja, o) => tx(loja, 'readwrite', s => s.put(o));
+export const apagar = (loja, id) => tx(loja, 'readwrite', s => s.delete(id));
+export const arquivosDe = visita => tx('arquivos', 'readonly', s => s.index('visita').getAll(visita));
