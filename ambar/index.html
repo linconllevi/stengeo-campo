@@ -30,8 +30,8 @@ input.q,select{width:100%;padding:10px 12px;border:1px solid #c2cfda;border-radi
 <script>
 // Esta página não contém dado de lote nenhum. Tudo vem do Google depois do código de acesso.
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
-const ET={nao:['Não iniciado','#8b99a6'],and:['Em andamento','#2a6fb8'],agu:['Aguardando','#e09a1a'],imp:['Impedido','#c0392b'],con:['Concluído','#17a673'],can:['Cancelado','#4a5560']};
-const DE={'Programado':'and','Em andamento':'and','Aguardando proprietário':'agu','Aguardando Âmbar':'agu','Impedido':'imp','Concluído':'con','Cancelado':'can'},et=l=>DE[l.s]||'nao',CH='stengeo-ambar-codigo';
+const ET={nao:['Não iniciado','#8b99a6'],rev:['Em revisão','#8250c8'],and:['Em andamento','#2a6fb8'],agu:['Aguardando','#e09a1a'],imp:['Impedido','#c0392b'],con:['Concluído','#17a673'],can:['Cancelado','#4a5560']};
+const DE={'Em revisão':'rev','Programado':'and','Em andamento':'and','Aguardando proprietário':'agu','Aguardando Âmbar':'agu','Impedido':'imp','Concluído':'con','Cancelado':'can'},et=l=>DE[l.s]||'nao',CH='stengeo-ambar-codigo';
 let codigo='',D,B,versao,mapa,camada,pts,tor,viz,ja,sel=null,ocultas=new Set(),timer;
 const vg=x=>String(x??'').replace('.',','),nu=x=>+String(x).replace(',','.'),pc=(a,b)=>b?Math.round(100*a/b)+' %':'–';
 const ou=x=>esc(x)||'—',SITU={'Liberado':'lib','Impedido':'imp'},tab=l=>`<table>${l.map(([k,v,c])=>`<tr><th>${k}</th><td class="${c||''}">${ou(v)}</td></tr>`).join('')}</table>`;
