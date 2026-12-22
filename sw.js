@@ -1,5 +1,5 @@
 // A cada publicação, mude o número da versão aqui e em app.js. Sem isso os celulares não atualizam.
-const CACHE = 'stengeo-campo-1.1';
+const CACHE = 'stengeo-campo-1.2';
 const FILES = ['./', './index.html', './style.css', './app.js', './schema.js', './storage.js', './photo.js', './config.js', './manifest.webmanifest', './stengeo-logo.png', './icon-180.png', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))))));
 self.addEventListener('message', e => { if (e.data === 'ativar') self.skipWaiting(); });
