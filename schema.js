@@ -29,6 +29,7 @@ export const CADASTRO = [
     { k: 'confFrente', t: 'Frente', sec: 'Confrontantes' }, { k: 'confFundos', t: 'Fundos' }, { k: 'confDireita', t: 'Lado direito' }, { k: 'confEsquerda', t: 'Lado esquerdo' },
     { k: 'benfeitorias', t: 'O que existe na faixa?', sec: 'Benfeitorias', multi: ['Edificação', 'Cerca', 'Curral', 'Poço', 'Plantação', 'Frutíferas', 'Nenhuma'] }, { k: 'benfeitoriasObs', t: 'Descrição das benfeitorias', tipo: 'area' }] },
   { titulo: 'Visita e autorização', campos: [
+    { k: 'confere', t: 'Os dados da empresa anterior continuam iguais?', op: ['Sim', 'Não, algo mudou'], se: se('anterior', 'Sim'), dica: 'Este lote já foi visitado antes. Confira com o ocupante o nome, os documentos e o que existe na faixa.' }, { k: 'confereObs', t: 'O que mudou?', tipo: 'area', se: se('confere', 'Não, algo mudou') },
     { k: 'autorizacao', t: 'Autorização de passagem', req: 1, op: ['Assinada', 'Pendente', 'Recusada'], dica: 'Só vale assinada. Se foi assinada, anexe o documento na próxima etapa. Autorização verbal é pendente.' }, ...TESTEMUNHAS,
     { k: 'situacaoDocumental', t: 'Situação dos documentos', op: ['Completa', 'Parcial', 'Não apresentada'] }, { k: 'docsPendentes', t: 'Quais documentos faltam?', tipo: 'area', se: se('situacaoDocumental', 'Parcial', 'Não apresentada') },
     { k: 'relato', t: 'Relato da visita', req: 1, tipo: 'area', dica: 'Como foi, da recepção até a assinatura' }, { k: 'duvidas', t: 'Dúvidas que não pôde responder', tipo: 'area' },

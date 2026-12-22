@@ -2,12 +2,12 @@ import * as db from './storage.js';
 import { prepararFoto, lerPdf } from './photo.js';
 import { etapas, visivel, impedimentos, emBranco, FUNCOES, FOTOS, DOCS } from './schema.js';
 
-const VERSAO = '1.0'; // mude junto com sw.js
+const VERSAO = '1.1'; // mude junto com sw.js
 const $ = s => document.querySelector(s), main = $('#main');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const uuid = () => crypto.randomUUID();
 const op = (l, v, vazio = 'Selecione') => `<option value="">${vazio}</option>` + l.map(o => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('');
-let ap, base, lotes = [], pos = null, v = null, etapa = 0, tela = 'lotes', busca = '', enviando = false, temporizador;
+let ap, base, lotes = [], pos = null, v = null, etapa = 0, tela = 'lotes', busca = '', filtro = 'todos', enviando = false, temporizador;
 
 function aviso(t) { $('#aviso').textContent = t; clearTimeout(aviso.t); aviso.t = setTimeout(() => ($('#aviso').textContent = ''), 6000); }
 const seguro = fn => async (...a) => { try { return await fn(...a); } catch (e) { aviso(e.message || 'Algo deu errado. Tente de novo.'); } };
@@ -33,7 +33,7 @@ async function atualizarBase() {
 function montarLotes() {
   const g = Object.fromEntries((base?.lotes || []).map(l => [l.c, l]));
   // Códigos livres (sem parcela e sem nome) não aparecem: são atribuídos pelo receptor.
-  lotes = (base?.situacao || []).map(s => ({ ...g[s.c], ...s })).filter(l => l.n || l.sg || l.t !== '0');
+  lotes = (base?.situacao || []).map(s => ({ ...g[s.c], e: g[s.c]?.t, area: g[s.c]?.a, ...s })).filter(l => l.n || l.sg || l.t !== '0');
 }
 const enviar = seguro(async (manual) => {
   if (enviando || !navigator.onLine || !ap.token) { if (manual && !navigator.onLine) aviso('Sem internet agora. O envio é automático quando ela voltar.'); return; }
@@ -78,29 +78,35 @@ const km = x => (x < 1 ? Math.round(x * 1000) + ' m' : x.toFixed(1).replace('.',
 /* ───── Telas ───── */
 function desenhar() {
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.ir === tela));
-  $('#nav').hidden = !ap.token || tela === 'form'; $('#rede').textContent = navigator.onLine ? 'com internet' : 'sem internet';
+  $('#nav').hidden = !ap.token || tela === 'form'; rede();
   if (!ap.token) return telaRegistro();
   return { lotes: telaLotes, lote: telaLote, visitas: telaVisitas, ajustes: telaAjustes, form: telaForm }[tela]();
 }
+function rede() { $('#rede').textContent = navigator.onLine ? 'com internet' : 'sem internet'; $('#rede').className = navigator.onLine ? 'on' : ''; }
 function ir(t) { tela = t; scrollTo(0, 0); return desenhar(); }
 function telaRegistro() {
-  main.innerHTML = `<h1>Faça seu cadastro</h1><p class="m">Precisa de internet só desta vez. A coordenação libera seu acesso.</p><form id="reg" class="campo" style="gap:14px"><label class="campo"><span>Nome completo</span><input name="nome" required autocomplete="name"></label><label class="campo"><span>WhatsApp com DDD</span><input name="telefone" type="tel" required autocomplete="tel"></label><label class="campo"><span>E-mail (opcional)</span><input name="email" type="email" autocomplete="email"></label><label class="campo"><span>Função</span><select name="funcao" required>${op(FUNCOES)}</select></label><button class="b">Enviar cadastro</button></form>`;
+  main.innerHTML = `<div class="capa"><img src="./stengeo-logo.png" alt="StenGEO"><h1>Cadastro de campo</h1><p>LD 138 kV Novo Caladinho II – Humaitá</p></div><form id="reg" class="bloco"><h2>Faça seu cadastro</h2><p class="m">Precisa de internet só desta vez. A coordenação libera seu acesso.</p><label class="campo"><span>Nome completo</span><input name="nome" required autocomplete="name"></label><label class="campo"><span>WhatsApp com DDD</span><input name="telefone" type="tel" required autocomplete="tel"></label><label class="campo"><span>E-mail (opcional)</span><input name="email" type="email" autocomplete="email"></label><label class="campo"><span>Função</span><select name="funcao" required>${op(FUNCOES)}</select></label><button class="b">Enviar cadastro</button></form>`;
   $('#reg').onsubmit = seguro(async e => {
     e.preventDefault(); const b = e.submitter; b.disabled = true;
     try { const r = await chamar('register', { profile: Object.fromEntries(new FormData(e.target)) }); ap.token = r.deviceToken; ap.user = r.user; await db.set('aparelho', ap); desenhar(); enviar(); } finally { b.disabled = false; }
   });
 }
-const COR = { 'Impedido': 'er', 'Concluído': 'ok', 'Em andamento': 'ok', 'Aguardando proprietário': 'at', 'Programado': 'at', 'Aguardando Âmbar': 'at' };
+const COR = { 'Impedido': 'er', 'Concluído': 'ok', 'Em andamento': 'an', 'Programado': 'an', 'Aguardando proprietário': 'at', 'Aguardando Âmbar': 'at' };
+const prioridade = x => x.va && (!x.cf || x.cf === 'A confirmar');
+const FILTROS = { todos: ['Todos', () => true], prio: ['Prioridade', prioridade], prog: ['Programados', x => x.s === 'Programado'], fazer: ['A visitar', x => x.t === '0'], feitos: ['Visitados', x => x.t !== '0'], imp: ['Impedidos', x => x.s === 'Impedido'] };
+const selo = x => `${prioridade(x) ? '<span class="chip pr">Confirmar em campo</span>' : ''}<span class="chip ${COR[x.s] || ''}">${esc(x.s)}</span>`;
 function cartoes() {
   const q = busca.toLowerCase().trim();
-  let l = lotes.filter(x => !q || [x.c, x.n, x.m, x.t && x.sg ? x.t : '', x.mat, x.sg].some(y => String(y || '').toLowerCase().includes(q)));
+  let l = lotes.filter(FILTROS[filtro][1]).filter(x => !q || [x.c, x.n, x.m, x.e, x.mat, x.sg].some(y => String(y || '').toLowerCase().includes(q)));
   if (pos) l = l.map(x => ({ ...x, d: x.lat ? dist(pos.lat, pos.lng, x.lat, x.lon) : 1e9 })).sort((a, b) => a.d - b.d);
-  return l.slice(0, 40).map(x => `<button class="cartao" data-lote="${esc(x.c)}"><span class="topo"><b>${esc(x.c)}</b><span class="chip ${COR[x.s] || ''}">${esc(x.s)}</span></span><span>${esc(x.n || 'Lote sem nome')}</span><span class="m">${esc(x.m)}${x.k0 != null ? ` · km ${String(x.k0).replace('.', ',')}` : ''}${x.d < 1e9 ? ` · a ${km(x.d)}` : ''}${x.p ? ` · programado ${esc(x.p)}` : ''}</span></button>`).join('') + (l.length > 40 ? `<p class="m">Mostrando 40 de ${l.length}. Busque pelo código ou use o GPS.</p>` : l.length ? '' : '<p>Nenhum lote encontrado.</p>');
+  else l = l.sort((a, b) => prioridade(b) - prioridade(a));
+  return l.slice(0, 40).map(x => `<button class="cartao ${COR[x.s] || ''}" data-lote="${esc(x.c)}"><span class="topo"><b>${esc(x.c)}</b><span>${selo(x)}</span></span><span class="nome">${esc(x.n || 'Lote sem nome')}</span><span class="m">${esc(x.m)}${x.k0 != null ? ` · km ${String(x.k0).replace('.', ',')}` : ''}${x.d < 1e9 ? ` · a ${km(x.d)}` : ''}${x.p ? ` · programado ${esc(x.p)}` : ''}</span></button>`).join('') + (l.length > 40 ? `<p class="m">Mostrando 40 de ${l.length}. Busque pelo código ou use o GPS.</p>` : l.length ? '' : '<p>Nenhum lote encontrado.</p>');
 }
 async function telaLotes() {
   const espera = ap.user?.status !== 'Ativo', pend = (await db.todos('visitas')).filter(x => x.estado === 'pendente').length;
-  main.innerHTML = `<h1>Lotes</h1>${espera ? `<div class="aviso">Seu cadastro ${ap.user?.status === 'Bloqueado' ? 'está bloqueado' : 'aguarda liberação'}. A lista de lotes aparece depois que a coordenação ativar. <button class="b s" data-enviar>Verificar liberação</button></div>` : ''}${pend ? `<div class="aviso">${pend} visita(s) esperando envio. <button class="b s" data-enviar>Enviar agora</button></div>` : ''}
-  <input id="q" type="search" placeholder="Código, imóvel, estrutura ou matrícula" aria-label="Buscar lote" value="${esc(busca)}"><div class="linha"><button class="b" data-perto>Perto de mim</button><button class="b s" data-novo>Lote fora da lista</button></div>
+  const feitos = lotes.filter(FILTROS.feitos[1]).length, prio = lotes.filter(prioridade).length;
+  main.innerHTML = `${lotes.length ? `<section class="resumo"><p>Olá, ${esc(String(ap.user?.nome || '').split(' ')[0])}</p><strong>${feitos} <small>de ${lotes.length} lotes visitados</small></strong><div class="barra"><i style="width:${100 * feitos / lotes.length}%"></i></div>${prio ? `<p>${prio} lote(s) da empresa anterior para confirmar</p>` : ''}</section>` : '<h1>Lotes</h1>'}${espera ? `<div class="aviso">Seu cadastro ${ap.user?.status === 'Bloqueado' ? 'está bloqueado' : 'aguarda liberação'}. A lista de lotes aparece depois que a coordenação ativar. <button class="b s" data-enviar>Verificar liberação</button></div>` : ''}${pend ? `<div class="aviso">${pend} visita(s) esperando envio. <button class="b s" data-enviar>Enviar agora</button></div>` : ''}
+  <input id="q" type="search" placeholder="Código, imóvel, estrutura ou matrícula" aria-label="Buscar lote" value="${esc(busca)}"><div class="linha"><button class="b" data-perto>Perto de mim</button><button class="b s" data-novo>Lote fora da lista</button></div><div class="filtros">${Object.entries(FILTROS).map(([k, f]) => [k, f[0], lotes.filter(f[1]).length]).filter(f => f[2] || f[0] === filtro).map(([k, t, n]) => `<button data-filtro="${k}" class="${k === filtro ? 'on' : ''}">${t} <b>${n}</b></button>`).join('')}</div>
   ${base ? `<p class="m">Lista atualizada em ${new Date(base.em).toLocaleString('pt-BR')}</p>` : ''}<div id="lista" style="display:grid;gap:10px">${base ? cartoes() : ''}</div>`;
   $('#q').oninput = e => { busca = e.target.value; $('#lista').innerHTML = cartoes(); };
 }
@@ -111,11 +117,11 @@ function croqui(l) {
   let [a0, a1, o0, o1] = [Math.min(...la), Math.max(...la), Math.min(...lo), Math.max(...lo)]; const s = Math.max(a1 - a0, (o1 - o0) * k) * .7, ca = (a0 + a1) / 2, co = (o0 + o1) / 2;
   const W = 600, X = o => ((o - co) * k / s / 2 + .5) * W, Y = a => (.5 - (a - ca) / s / 2) * W, P = r => r.map(x => X(x[1]).toFixed(1) + ',' + Y(x[0]).toFixed(1)).join(' '), dentro = (a, o) => X(o) > 0 && X(o) < W && Y(a) > 0 && Y(a) < W;
   const viz = lotes.filter(x => x.g && x.c !== l.c && x.g.flat().some(q => dentro(q[0], q[1])));
-  return `<svg class="croqui" viewBox="0 0 ${W} ${W}" role="img" aria-label="Croqui do lote ${esc(l.c)}">${viz.map(x => x.g.map(r => `<polygon points="${P(r)}" fill="#eceeec" stroke="#9aa8a1"/>`).join('')).join('')}${l.g.map(r => `<polygon points="${P(r)}" fill="#cfed7a" fill-opacity=".6" stroke="#14463d" stroke-width="3"/>`).join('')}<polyline points="${P(base.eixo)}" fill="none" stroke="#b3261e" stroke-width="3"/>${base.torres.filter(t => dentro(t[1], t[2])).map(t => `<circle cx="${X(t[2])}" cy="${Y(t[1])}" r="5" fill="#b3261e"/><text x="${X(t[2]) + 8}" y="${Y(t[1]) - 6}" font-size="16">${esc(t[0])}</text>`).join('')}${pos && dentro(pos.lat, pos.lng) ? `<circle cx="${X(pos.lng)}" cy="${Y(pos.lat)}" r="9" fill="#1f5d8c" stroke="#fff" stroke-width="3"/>` : ''}</svg><p class="m">Lote em verde, eixo da linha e estruturas em vermelho${pos ? ', você em azul' : ''}. Desenho só para orientação.</p>`;
+  return `<svg class="croqui" viewBox="0 0 ${W} ${W}" role="img" aria-label="Croqui do lote ${esc(l.c)}">${viz.map(x => x.g.map(r => `<polygon points="${P(r)}" fill="#eef2f6" stroke="#9fb0bf"/>`).join('')).join('')}${l.g.map(r => `<polygon points="${P(r)}" fill="#a9cbee" fill-opacity=".7" stroke="#0b3050" stroke-width="3"/>`).join('')}<polyline points="${P(base.eixo)}" fill="none" stroke="#b3261e" stroke-width="3"/>${base.torres.filter(t => dentro(t[1], t[2])).map(t => `<circle cx="${X(t[2])}" cy="${Y(t[1])}" r="5" fill="#b3261e"/><text x="${X(t[2]) + 8}" y="${Y(t[1]) - 6}" font-size="16">${esc(t[0])}</text>`).join('')}${pos && dentro(pos.lat, pos.lng) ? `<circle cx="${X(pos.lng)}" cy="${Y(pos.lat)}" r="9" fill="#1d7a46" stroke="#fff" stroke-width="3"/>` : ''}</svg><p class="m">Lote em azul, eixo da linha e estruturas em vermelho${pos ? ', você em verde' : ''}. Desenho só para orientação.</p>`;
 }
 function telaLote() {
   const l = lotes.find(x => x.c === loteAtual); if (!l) return ir('lotes');
-  main.innerHTML = `<button class="b s" data-ir="lotes">← Lotes</button><h1>${esc(l.c)}</h1><p>${esc(l.n)}</p><p class="m">${esc(l.m)}${l.k0 != null ? ` · km ${l.k0} a ${l.k1} · matrícula ${esc(l.mat || 'não informada')} · estruturas ${esc(base.lotes.find(b => b.c === l.c)?.t || 'nenhuma')}` : ''}</p><p><span class="chip ${COR[l.s] || ''}">${esc(l.s)}</span> <span class="chip">${esc(l.a)}</span> ${l.au ? `<span class="chip">Autorização: ${esc(l.au)}</span>` : ''}</p>${l.j ? `<div class="aviso">Pode ser a mesma propriedade de ${esc(l.j)}. Confira com o proprietário.</div>` : ''}
+  main.innerHTML = `<button class="b s" data-ir="lotes">← Lotes</button><section class="bloco"><h1>${esc(l.c)}</h1><p class="nome">${esc(l.n)}</p><dl class="dados">${[['Município', l.m], ['Gleba', l.gl], ['Trecho', l.k0 != null ? `km ${String(l.k0).replace('.', ',')} a ${String(l.k1).replace('.', ',')}` : ''], ['Estruturas', l.k0 != null ? l.e || 'nenhuma' : ''], ['Matrícula', l.k0 != null ? l.mat || 'não informada' : ''], ['Área', l.area > 0 ? String(l.area).replace('.', ',') + ' ha' : ''], ['Programado para', l.p]].filter(x => x[1]).map(x => `<div><dt>${x[0]}</dt><dd>${esc(x[1])}</dd></div>`).join('')}</dl><p>${selo(l)} <span class="chip">${esc(l.a)}</span> ${l.au ? `<span class="chip">Autorização: ${esc(l.au)}</span>` : ''}</p></section>${prioridade(l) ? '<div class="aviso"><b>Prioridade.</b> A empresa anterior já visitou este lote. Confirme se os dados continuam iguais.</div>' : ''}${l.j ? `<div class="aviso">Pode ser a mesma propriedade de ${esc(l.j)}. Confira com o proprietário.</div>` : ''}
   <button class="b" data-iniciar="cadastro">Fui atendido: fazer cadastro</button><button class="b s" data-iniciar="tentativa">Não consegui: registrar tentativa (RAI)</button>${l.lat ? `<a class="b s" style="text-align:center;text-decoration:none" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${l.lat},${l.lon}">Traçar rota no Google Maps</a>` : ''}${croqui(l)}`;
 }
 async function telaVisitas() {
@@ -124,7 +130,7 @@ async function telaVisitas() {
 }
 async function telaAjustes() {
   const arqs = await db.todos('arquivos'), env = new Set((await db.todos('visitas')).filter(r => r.estado === 'enviada').map(r => r.id)), n = arqs.filter(a => env.has(a.visita)).length;
-  main.innerHTML = `<h1>Ajustes</h1><p>${esc(ap.user?.nome)} · ${esc(ap.user?.funcao)} · <b>${esc(ap.user?.status)}</b></p><p class="m">Versão ${VERSAO}</p><button class="b s" data-enviar>Verificar liberação e atualizar lotes</button><h2>Cópia de segurança</h2><p class="m">Contém dados pessoais. Guarde só em local da StenGEO.</p><div class="linha"><button class="b s" data-exportar>Baixar cópia</button><label class="b s">Restaurar cópia<input type="file" id="imp" accept=".json,application/json"></label></div><h2>Espaço</h2><p class="m">${n} arquivo(s) de visitas já enviadas continuam neste celular.</p>${n ? '<button class="b p" data-limpar>Apagar do celular os arquivos já enviados</button>' : ''}`;
+  main.innerHTML = `<h1>Ajustes</h1><section class="bloco"><p class="nome">${esc(ap.user?.nome)}</p><p class="m">${esc(ap.user?.funcao)} · versão ${VERSAO}</p><p><span class="chip ${ap.user?.status === 'Ativo' ? 'ok' : 'at'}">${esc(ap.user?.status)}</span></p></section><button class="b s" data-enviar>Verificar liberação e atualizar lotes</button><h2>Cópia de segurança</h2><p class="m">Contém dados pessoais. Guarde só em local da StenGEO.</p><div class="linha"><button class="b s" data-exportar>Baixar cópia</button><label class="b s">Restaurar cópia<input type="file" id="imp" accept=".json,application/json"></label></div><h2>Espaço</h2><p class="m">${n} arquivo(s) de visitas já enviadas continuam neste celular.</p>${n ? '<button class="b p" data-limpar>Apagar do celular os arquivos já enviados</button>' : ''}`;
   $('#imp').onchange = seguro(async e => {
     const j = JSON.parse(await e.target.files[0].text()); if (j.app !== 'stengeo-campo') throw new Error('Este arquivo não é uma cópia do app.');
     let c = 0; const tem = new Set((await db.todos('visitas')).map(x => x.id));
@@ -172,6 +178,7 @@ async function iniciar(tipo, lote) {
   v = { id: uuid(), tipo, lote: lote || '', estado: 'rascunho', inicio: new Date().toISOString(), geo: null, dados: {} };
   if (l?.m && /\/(RO|AM)$/.test(l.m)) v.dados.municipio = l.m;
   if (l?.n && tipo === 'cadastro') v.dados.denominacao = l.n;
+  if (l?.va && tipo === 'cadastro') v.dados.anterior = 'Sim'; // abre a conferência com a empresa anterior
   await guardar(); etapa = 0; ir('form');
   gps().then(g => { if (v && !v.geo && !v.semGps && Date.now() - Date.parse(v.inicio) < 60000) { v.geo = g; adiar(); } }).catch(() => {});
 }
@@ -191,6 +198,7 @@ document.addEventListener('click', seguro(async e => {
   if ('ir' in d) ir(d.ir);
   else if ('enviar' in d) await enviar(true);
   else if ('perto' in d) { b.disabled = true; b.textContent = 'Buscando GPS…'; try { await gps(); } finally { telaLotes(); } }
+  else if ('filtro' in d) { filtro = d.filtro; const x = $('.filtros').scrollLeft; await telaLotes(); $('.filtros').scrollLeft = x; }
   else if ('novo' in d) { loteAtual = ''; main.innerHTML = '<button class="b s" data-ir="lotes">← Lotes</button><h1>Lote fora da lista</h1><p>Use para posse ou imóvel sem parcela SIGEF. O código (NCII-L…) é dado pelo sistema quando a visita chega ao Google.</p><button class="b" data-iniciar="cadastro">Fui atendido: fazer cadastro</button><button class="b s" data-iniciar="tentativa">Não consegui: registrar tentativa (RAI)</button>'; }
   else if ('lote' in d) { loteAtual = d.lote; if (!lotes.some(l => l.c === d.lote)) throw new Error('Este lote ainda não está na lista. Atualize os lotes em Ajustes.'); ir('lote'); }
   else if ('iniciar' in d) await iniciar(d.iniciar, loteAtual);
@@ -210,8 +218,8 @@ document.addEventListener('click', seguro(async e => {
 }));
 
 /* ───── Início ───── */
-addEventListener('online', () => { $('#rede').textContent = 'com internet'; enviar(); });
-addEventListener('offline', () => ($('#rede').textContent = 'sem internet'));
+addEventListener('online', () => { rede(); enviar(); });
+addEventListener('offline', rede);
 seguro(async () => {
   ap = (await db.get('aparelho')) || { id: uuid() }; await db.set('aparelho', ap);
   base = await db.get('base'); montarLotes(); await desenhar(); navigator.storage?.persist?.(); enviar(); setInterval(enviar, 120000);
