@@ -2,7 +2,7 @@ import * as db from './storage.js';
 import { prepararFoto, lerPdf } from './photo.js';
 import { etapas, visivel, impedimentos, emBranco, FUNCOES, FOTOS, DOCS } from './schema.js';
 
-const VERSAO = '1.2'; // mude junto com sw.js
+const VERSAO = '1.3'; // mude junto com sw.js
 const $ = s => document.querySelector(s), main = $('#main');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const uuid = () => crypto.randomUUID();
@@ -91,9 +91,9 @@ function telaRegistro() {
     try { const r = await chamar('register', { profile: Object.fromEntries(new FormData(e.target)) }); ap.token = r.deviceToken; ap.user = r.user; await db.set('aparelho', ap); desenhar(); enviar(); } finally { b.disabled = false; }
   });
 }
-const COR = { 'Impedido': 'er', 'Concluído': 'ok', 'Em andamento': 'an', 'Programado': 'an', 'Aguardando proprietário': 'at', 'Aguardando Âmbar': 'at' };
+const COR = { 'Em revisão': 'rv', 'Impedido': 'er', 'Concluído': 'ok', 'Em andamento': 'an', 'Programado': 'an', 'Aguardando proprietário': 'at', 'Aguardando Âmbar': 'at' };
 const prioridade = x => x.va && (!x.cf || x.cf === 'A confirmar');
-const FILTROS = { todos: ['Todos', () => true], prio: ['Prioridade', prioridade], prog: ['Programados', x => x.s === 'Programado'], fazer: ['A visitar', x => x.t === '0'], feitos: ['Visitados', x => x.t !== '0'], imp: ['Impedidos', x => x.s === 'Impedido'] };
+const FILTROS = { todos: ['Todos', () => true], prio: ['Prioridade', prioridade], rev: ['Em revisão', x => x.s === 'Em revisão'], prog: ['Programados', x => x.s === 'Programado'], fazer: ['A visitar', x => x.t === '0'], feitos: ['Visitados', x => x.t !== '0'], imp: ['Impedidos', x => x.s === 'Impedido'] };
 const selo = x => `${prioridade(x) ? '<span class="chip pr">Confirmar em campo</span>' : ''}<span class="chip ${COR[x.s] || ''}">${esc(x.s)}</span>`;
 function cartoes() {
   const q = busca.toLowerCase().trim();
