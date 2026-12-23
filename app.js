@@ -2,7 +2,7 @@ import * as db from './storage.js';
 import { prepararFoto, lerPdf } from './photo.js';
 import { etapas, visivel, impedimentos, emBranco, FUNCOES, FOTOS, DOCS } from './schema.js';
 
-const VERSAO = '1.3'; // mude junto com sw.js
+const VERSAO = '1.4'; // mude junto com sw.js
 const $ = s => document.querySelector(s), main = $('#main');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const uuid = () => crypto.randomUUID();
@@ -46,8 +46,8 @@ const enviar = seguro(async (manual) => {
       try {
         const arqs = await db.arquivosDe(r.id);
         if (!r.confirmada) {
-          const { id, receipt, tipo, lote, inicio, fim, geo, dados } = r;
-          const x = await chamar('submit', { record: { id, receipt, tipo, lote, inicio, fim, geo, dados, fotos: arqs.filter(a => a.classe === 'foto').length, docs: arqs.filter(a => a.classe === 'documento').length } });
+          const { id, receipt, tipo, lote, num, inicio, fim, geo, dados } = r;
+          const x = await chamar('submit', { record: { id, receipt, tipo, lote, num: num || '', inicio, fim, geo, dados, fotos: arqs.filter(a => a.classe === 'foto').length, docs: arqs.filter(a => a.classe === 'documento').length } });
           if (x.id !== id || x.receipt !== receipt) throw new Error('O Google não confirmou o recibo da visita.');
           Object.assign(r, { confirmada: true, lote: x.codigo, rai: x.rai }); await db.salvar('visitas', r);
         }
@@ -176,7 +176,7 @@ async function telaForm() {
 }
 async function iniciar(tipo, lote) {
   const l = lotes.find(x => x.c === lote);
-  v = { id: uuid(), tipo, lote: lote || '', estado: 'rascunho', inicio: new Date().toISOString(), geo: null, dados: {} };
+  v = { id: uuid(), tipo, lote: lote || '', num: base?.num || '', estado: 'rascunho', inicio: new Date().toISOString(), geo: null, dados: {} };
   if (l?.m && /\/(RO|AM)$/.test(l.m)) v.dados.municipio = l.m;
   if (l?.n && tipo === 'cadastro') v.dados.denominacao = l.n;
   if (l?.va && tipo === 'cadastro') v.dados.anterior = 'Sim'; // abre a conferência com a empresa anterior
