@@ -1,10 +1,17 @@
-// Perguntas do formulário. As chaves (k) têm de ser as mesmas de CAMPOS_CADASTRO e CAMPOS_TENTATIVA em Codigo.gs.
+// Perguntas do formulário. As chaves (k) têm de ser as mesmas de CAMPOS_CADASTRO, CAMPOS_TENTATIVA e ITENS em Codigo.gs.
+import { ARVORES, CULTURAS } from './especies.js';
 const SN = ['Sim', 'Não'];
 const se = (k, ...v) => d => v.includes(d[k]);
 const recusou = d => d.autorizacao === 'Recusada' || /^(Recusa|Terceiro)/.test(d.resultado || '');
 const TESTEMUNHAS = [1, 2].flatMap(n => [
   { k: `test${n}Nome`, t: `Testemunha ${n}: nome`, se: recusou, sec: n === 1 ? 'Testemunhas da recusa' : '' },
   { k: `test${n}Doc`, t: 'Documento (tipo e nº)', se: recusou }, { k: `test${n}Contato`, t: 'Contato', se: recusou, tipo: 'tel' }]);
+// CPF na recusa (relatório 7.2) e testemunhas da autorização (7.9): só no cadastro.
+const TEST_CPF = TESTEMUNHAS.flatMap(c => (/Contato$/.test(c.k) ? [{ k: c.k.replace('Contato', 'Cpf'), t: 'CPF', se: recusou, tipo: 'numeric' }, c] : [c]));
+const naoRecusou = se('autorizacao', 'Assinada', 'Pendente');
+const TEST_AUT = [1, 2].flatMap(n => [
+  { k: `aut${n}Nome`, t: `Testemunha ${n}: nome`, se: naoRecusou, sec: n === 1 ? 'Testemunhas da autorização' : '', dica: n === 1 ? 'Vão no documento 7.9. Se não houve testemunha, deixe em branco.' : '' },
+  { k: `aut${n}Rg`, t: 'RG', se: naoRecusou }, { k: `aut${n}Cpf`, t: 'CPF', se: naoRecusou, tipo: 'numeric' }]);
 export const FUNCOES = ['Cadastrador', 'Topógrafo', 'Florestal / botânico', 'Engenheiro', 'Coordenação', 'Outro'];
 export const MUNICIPIOS = ['Porto Velho/RO', 'Canutama/AM', 'Humaitá/AM'];
 export const DOC_AUTORIZACAO = 'Autorização de passagem assinada';
@@ -28,9 +35,26 @@ export const CADASTRO = [
     { k: 'areaTotal', t: 'Área total do imóvel (ha)*', tipo: 'decimal', dica: 'Conforme o documento' }, { k: 'possuiCar', t: 'Possui CAR?', op: SN }, { k: 'numeroCar', t: 'Número do CAR', se: se('possuiCar', 'Sim') },
     { k: 'confFrente', t: 'Frente', sec: 'Confrontantes' }, { k: 'confFundos', t: 'Fundos' }, { k: 'confDireita', t: 'Lado direito' }, { k: 'confEsquerda', t: 'Lado esquerdo' },
     { k: 'benfeitorias', t: 'O que existe na faixa?', sec: 'Benfeitorias', multi: ['Edificação', 'Cerca', 'Curral', 'Poço', 'Plantação', 'Frutíferas', 'Nenhuma'] }, { k: 'benfeitoriasObs', t: 'Descrição das benfeitorias', tipo: 'area' }] },
+  { titulo: 'Acesso e terreno', campos: [
+    { k: 'referencia', t: 'Ponto de referência', dica: 'Ex.: ao lado da escola, depois da ponte' }, { k: 'acesso', t: 'Como se chega ao imóvel', tipo: 'area', dica: 'Estrada ou ramal, distância, condição da via e vegetação na chegada' },
+    { k: 'terrenoFormato', t: 'Formato e relevo', sec: 'Terreno', dica: 'Ex.: terreno retangular e plano' }, { k: 'terrenoCerca', t: 'Cercas e muros', dica: 'Ex.: cercado com arame liso' },
+    { k: 'terrenoCriacao', t: 'Criação e plantio', dica: 'Ex.: criação de gado e plantio de mandioca' }, { k: 'terrenoLazer', t: 'Lazer', dica: 'Quadra, campo, piscina. Se não houver, escreva que não há' }] },
+  { titulo: 'Edificações na faixa', campos: [], lista: { k: 'edificacoes', um: 'Edificação', artigo: 'a', dica: 'Casa, casa de farinha, galpão, curral, poço. Uma ficha para cada construção. Se não houver, avance.', nome: 'tipo', cantos: true,
+    fotos: [['frente', 'Frente'], ['fundo', 'Fundo'], ['direita', 'Lateral direita'], ['esquerda', 'Lateral esquerda'], ['superior', 'Vista superior (drone)'], ['interna1', 'Interna 1'], ['interna2', 'Interna 2'], ['interna3', 'Interna 3']],
+    campos: [{ k: 'tipo', t: 'O que é', req: 1, dica: 'Ex.: casa residencial, casa de farinha, galpão' }, { k: 'uso', t: 'Uso', op: ['Residencial', 'Comercial', 'Outros'] }, { k: 'usoOutros', t: 'Qual uso?', se: se('uso', 'Outros') },
+      { k: 'material', t: 'Material', op: ['Alvenaria', 'Madeira', 'Mista', 'Outro'] }, { k: 'materialOutro', t: 'Qual material?', se: se('material', 'Outro') },
+      { k: 'padrao', t: 'Padrão de acabamento', op: ['Baixo', 'Médio', 'Alto'] }, { k: 'idade', t: 'Idade', dica: 'Ex.: 10 anos' }, { k: 'estado', t: 'Estado de conservação', op: ['Novo', 'Regular', 'Reparos simples', 'Reparos importantes', 'Sem valor'] },
+      { k: 'area', t: 'Área construída (m²)', tipo: 'decimal', sec: 'Medidas' }, { k: 'frente', t: 'Frente (m)', tipo: 'decimal' }, { k: 'fundo', t: 'Fundo (m)', tipo: 'decimal' },
+      { k: 'parteMadeira', t: 'Parte em madeira (m²)', tipo: 'decimal', se: se('material', 'Mista') }, { k: 'parteAlvenaria', t: 'Parte em alvenaria (m²)', tipo: 'decimal', se: se('material', 'Mista') }, { k: 'obs', t: 'Observações', tipo: 'area' }] } },
+  { titulo: 'Árvores na faixa', campos: [], lista: { k: 'arvores', um: 'Árvore', artigo: 'a', dica: 'Uma ficha por árvore. Fique ao lado do tronco ao marcar o GPS. Se não houver, avance.', nome: 'vulgar', gps: true, sugere: ARVORES, fotos: [['foto', 'Foto da árvore']],
+    campos: [{ k: 'vulgar', t: 'Nome comum', req: 1 }, { k: 'cientifico', t: 'Nome científico' }, { k: 'familia', t: 'Família' }, { k: 'dap', t: 'DAP (cm)', tipo: 'decimal', dica: 'Diâmetro do tronco a 1,30 m do chão' }, { k: 'altura', t: 'Altura (m)', tipo: 'decimal' }, { k: 'corte', t: 'Precisa cortar?', op: ['SIM', 'NÃO'] }] } },
+  { titulo: 'Plantações na faixa', lista: { k: 'culturas', um: 'Plantação', artigo: 'a', dica: 'Uma ficha para cada cultura atingida. Se não houver, avance.', nome: 'especie', sugere: CULTURAS, fotos: [['foto', 'Foto da plantação']],
+    campos: [{ k: 'especie', t: 'Cultura', req: 1 }, { k: 'popular', t: 'Nome popular na região' }, { k: 'cientifico', t: 'Nome científico' }, { k: 'estagio', t: 'Estágio de desenvolvimento', op: ['Inicial', 'Intermediário', 'Avançado'] }, { k: 'ciclo', t: 'Ciclo', op: ['Anual', 'Semiperene', 'Perene'] },
+      { k: 'area', t: 'Área atingida (m²)', tipo: 'decimal' }, { k: 'qtd', t: 'Quantidade de plantas', tipo: 'numeric' }, { k: 'prod', t: 'Produtividade estimada (kg/ha)', tipo: 'numeric' }, { k: 'obs', t: 'Observações', tipo: 'area' }] },
+    campos: [{ k: 'irrigacao', t: 'Atinge sistema de irrigação?', op: SN, sec: 'Impactos na propriedade' }, { k: 'acessoAfetado', t: 'Afeta o acesso à área?', op: SN }, { k: 'outrosImpactos', t: 'Outros impactos', tipo: 'area', dica: 'Ex.: cerca interna a remanejar' }] },
   { titulo: 'Visita e autorização', campos: [
     { k: 'confere', t: 'Os dados da empresa anterior continuam iguais?', op: ['Sim', 'Não, algo mudou'], se: se('anterior', 'Sim'), dica: 'Este lote já foi visitado antes. Confira com o ocupante o nome, os documentos e o que existe na faixa.' }, { k: 'confereObs', t: 'O que mudou?', tipo: 'area', se: se('confere', 'Não, algo mudou') },
-    { k: 'autorizacao', t: 'Autorização de passagem', req: 1, op: ['Assinada', 'Pendente', 'Recusada'], dica: 'Só vale assinada. Se foi assinada, anexe o documento na próxima etapa. Autorização verbal é pendente.' }, ...TESTEMUNHAS,
+    { k: 'autorizacao', t: 'Autorização de passagem', req: 1, op: ['Assinada', 'Pendente', 'Recusada'], dica: 'Só vale assinada. Se foi assinada, anexe o documento na próxima etapa. Autorização verbal é pendente.' }, ...TEST_CPF, ...TEST_AUT,
     { k: 'situacaoDocumental', t: 'Situação dos documentos', op: ['Completa', 'Parcial', 'Não apresentada'] }, { k: 'docsPendentes', t: 'Quais documentos faltam?', tipo: 'area', se: se('situacaoDocumental', 'Parcial', 'Não apresentada') },
     { k: 'relato', t: 'Relato da visita', req: 1, tipo: 'area', dica: 'Como foi, da recepção até a assinatura' }, { k: 'duvidas', t: 'Dúvidas que não pôde responder', tipo: 'area' },
     { k: 'resistencia', t: 'Houve resistência ou ameaça?', op: SN }, { k: 'resistenciaObs', t: 'O que aconteceu?', tipo: 'area', se: se('resistencia', 'Sim') },
@@ -46,6 +70,12 @@ export const TENTATIVA = [
     { k: 'providenciaDetalhe', t: 'Providência adotada ou contato realizado', tipo: 'area' }, { k: 'dataRetorno', t: 'Data prevista para retorno', tipo: 'date' }, { k: 'responsavelAcao', t: 'Responsável pela próxima ação' }, { k: 'prazoDependencia', t: 'Prazo ou dependência' }] }
 ];
 export const etapas = tipo => (tipo === 'cadastro' ? CADASTRO : TENTATIVA);
+/** Listas do cadastro: edificações, árvores e plantações. */
+export const LISTAS = CADASTRO.filter(p => p.lista).map(p => p.lista);
+export const nomeItem = (l, i, n) => `${l.um} ${n + 1}${i[l.nome] ? ' - ' + i[l.nome] : ''}`;
+/** Nomes dos arquivos das fotos de cada ficha: { id do arquivo: 'Edificação 1 - Frente' }. */
+export const rotulos = d => Object.fromEntries(LISTAS.flatMap(l => (d[l.k] || []).flatMap((i, n) => l.fotos.filter(f => i.fotos?.[f[0]]).map(f => [i.fotos[f[0]], l.fotos.length > 1 ? `${l.um} ${n + 1} - ${f[1]}` : nomeItem(l, i, n).slice(0, 80)]))));
+const etapaDe = (e, k) => Math.max(0, e.findIndex(p => p.campos.some(c => c.k === k)));
 export const visivel = (c, d) => !c.se || c.se(d);
 export function cpfValido(v) {
   const s = String(v).replace(/\D/g, '');
@@ -56,8 +86,9 @@ export function cpfValido(v) {
 export function impedimentos(v, arqs) {
   const d = v.dados, e = etapas(v.tipo), out = [];
   e.forEach((p, i) => p.campos.forEach(c => { if (c.req && visivel(c, d) && !String(d[c.k] || '').trim()) out.push({ etapa: i, texto: 'Preencha: ' + c.t.replace('*', '') }); }));
-  if (d.cpf && !cpfValido(d.cpf)) out.push({ etapa: 0, texto: 'O CPF não confere' });
-  if ((d.autorizacao === 'Recusada' || /^Recusa/.test(d.resultado || '')) && !(d.test1Nome?.trim() && d.test2Nome?.trim())) out.push({ etapa: v.tipo === 'cadastro' ? 2 : 0, texto: 'Na recusa, informe duas testemunhas' });
+  e.forEach((p, i) => p.lista && (d[p.lista.k] || []).forEach((it, n) => { if (!String(it[p.lista.nome] || '').trim()) out.push({ etapa: i, item: n, texto: `${p.lista.um} ${n + 1}: preencha ${p.lista.campos.find(c => c.req).t.toLowerCase()} ou remova a ficha` }); }));
+  if (d.cpf && !cpfValido(d.cpf)) out.push({ etapa: etapaDe(e, 'cpf'), texto: 'O CPF não confere' });
+  if ((d.autorizacao === 'Recusada' || /^Recusa/.test(d.resultado || '')) && !(d.test1Nome?.trim() && d.test2Nome?.trim())) out.push({ etapa: etapaDe(e, 'test1Nome'), texto: 'Na recusa, informe duas testemunhas' });
   if (d.autorizacao === 'Assinada' && !arqs.some(a => a.tipo === DOC_AUTORIZACAO)) out.push({ etapa: e.length, texto: 'Anexe a autorização de passagem assinada' });
   if (!arqs.some(a => a.classe === 'foto')) out.push({ etapa: e.length, texto: 'Tire pelo menos uma foto' });
   if (!v.geo && !v.semGps) out.push({ etapa: e.length, texto: 'Capture o GPS ou marque que não há sinal' });
@@ -65,3 +96,16 @@ export function impedimentos(v, arqs) {
 }
 /** Obrigatórios do modelo que ficaram em branco: não impedem, mas aparecem na revisão. */
 export const emBranco = v => etapas(v.tipo).flatMap(p => p.campos).filter(c => c.t.endsWith('*') && visivel(c, v.dados) && !(Array.isArray(v.dados[c.k]) ? v.dados[c.k].length : String(v.dados[c.k] || '').trim())).map(c => c.t.slice(0, -1));
+
+/** O que deixa os documentos da Âmbar incompletos. Só lembra, não impede. */
+export function lembretes(v, arqs) {
+  if (v.tipo !== 'cadastro') return [];
+  const d = v.dados, b = d.benfeitorias || [], out = [], n = k => (d[k] || []).length;
+  if (!arqs.some(a => a.tipo === FOTOS[0])) out.push('Falta a foto “Frente do imóvel”, que abre as fichas de benfeitorias.');
+  if (b.includes('Edificação') && !n('edificacoes')) out.push('Você marcou edificação na faixa, mas não fez a ficha dela.');
+  if (b.includes('Plantação') && !n('culturas')) out.push('Você marcou plantação na faixa, mas não fez a ficha dela.');
+  if (b.includes('Frutíferas') && !n('arvores') && !n('culturas')) out.push('Você marcou frutíferas na faixa, mas não fez a ficha delas.');
+  const sem = (d.arvores || []).filter(a => a.lat == null).length;
+  if (sem) out.push(`${sem} árvore(s) sem GPS não aparecem no mapa.`);
+  return out;
+}

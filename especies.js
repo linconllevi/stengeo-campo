@@ -1,0 +1,72 @@
+// Nome comum → [nome científico, família]. O app sugere e preenche; quem está em campo pode corrigir.
+export const ARVORES = Object.fromEntries(`Abacateiro|Persea americana|Lauraceae
+Açaí-de-touceira|Euterpe oleracea|Arecaceae
+Açaí-solteiro|Euterpe precatoria|Arecaceae
+Acerola|Malpighia emarginata|Malpighiaceae
+Andiroba|Carapa guianensis|Meliaceae
+Angelim-vermelho|Dinizia excelsa|Fabaceae
+Babaçu|Attalea speciosa|Arecaceae
+Bacaba|Oenocarpus bacaba|Arecaceae
+Breu|Protium spp.|Burseraceae
+Buriti|Mauritia flexuosa|Arecaceae
+Cacaueiro|Theobroma cacao|Malvaceae
+Cajueiro|Anacardium occidentale|Anacardiaceae
+Castanheira|Bertholletia excelsa|Lecythidaceae
+Cedro|Cedrela odorata|Meliaceae
+Copaíba|Copaifera spp.|Fabaceae
+Coqueiro|Cocos nucifera|Arecaceae
+Cumaru|Dipteryx odorata|Fabaceae
+Cupiúba|Goupia glabra|Goupiaceae
+Cupuaçuzeiro|Theobroma grandiflorum|Malvaceae
+Embaúba|Cecropia spp.|Urticaceae
+Eucalipto|Eucalyptus spp.|Myrtaceae
+Goiabeira|Psidium guajava|Myrtaceae
+Graviola|Annona muricata|Annonaceae
+Ingá|Inga spp.|Fabaceae
+Ipê|Handroanthus spp.|Bignoniaceae
+Itaúba|Mezilaurus itauba|Lauraceae
+Jambeiro|Syzygium malaccense|Myrtaceae
+Jaqueira|Artocarpus heterophyllus|Moraceae
+Jatobá|Hymenaea courbaril|Fabaceae
+Jenipapo|Genipa americana|Rubiaceae
+Laranjeira|Citrus × sinensis|Rutaceae
+Limoeiro|Citrus spp.|Rutaceae
+Maçaranduba|Manilkara spp.|Sapotaceae
+Mangueira|Mangifera indica|Anacardiaceae
+Marupá|Simarouba amara|Simaroubaceae
+Matamatá|Eschweilera spp.|Lecythidaceae
+Mogno|Swietenia macrophylla|Meliaceae
+Murici|Byrsonima crassifolia|Malpighiaceae
+Patauá|Oenocarpus bataua|Arecaceae
+Pau-rosa|Aniba rosaeodora|Lauraceae
+Pupunheira|Bactris gasipaes|Arecaceae
+Samaúma|Ceiba pentandra|Malvaceae
+Seringueira|Hevea brasiliensis|Euphorbiaceae
+Taperebá|Spondias mombin|Anacardiaceae
+Teca|Tectona grandis|Lamiaceae
+Tucumã|Astrocaryum aculeatum|Arecaceae
+Ucuuba|Virola spp.|Myristicaceae
+Urucum|Bixa orellana|Bixaceae`.split('\n').map(l => l.split('|')).map(([n, c, f]) => [n, { cientifico: c, familia: f }]));
+export const CULTURAS = Object.fromEntries(`Abacaxi|Ananas comosus
+Abóbora|Cucurbita spp.
+Açaí|Euterpe spp.
+Arroz|Oryza sativa
+Banana|Musa spp.
+Batata-doce|Ipomoea batatas
+Cacau|Theobroma cacao
+Café|Coffea canephora
+Cana-de-açúcar|Saccharum officinarum
+Cará|Dioscorea spp.
+Cupuaçu|Theobroma grandiflorum
+Feijão|Phaseolus vulgaris
+Feijão-caupi|Vigna unguiculata
+Guaraná|Paullinia cupana
+Mamão|Carica papaya
+Mandioca|Manihot esculenta
+Maracujá|Passiflora edulis
+Melancia|Citrullus lanatus
+Milho|Zea mays
+Pasto|Urochloa spp.
+Pimenta-do-reino|Piper nigrum
+Pupunha|Bactris gasipaes
+Soja|Glycine max`.split('\n').map(l => l.split('|')).map(([n, c]) => [n, { cientifico: c }]));

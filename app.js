@@ -1,13 +1,13 @@
 import * as db from './storage.js';
 import { prepararFoto, lerPdf } from './photo.js';
-import { etapas, visivel, impedimentos, emBranco, FUNCOES, FOTOS, DOCS } from './schema.js';
+import { etapas, visivel, impedimentos, emBranco, lembretes, rotulos, nomeItem, LISTAS, FUNCOES, FOTOS, DOCS } from './schema.js';
 
-const VERSAO = '1.4'; // mude junto com sw.js
+const VERSAO = '1.5'; // mude junto com sw.js
 const $ = s => document.querySelector(s), main = $('#main');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const uuid = () => crypto.randomUUID();
 const op = (l, v, vazio = 'Selecione') => `<option value="">${vazio}</option>` + l.map(o => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('');
-let ap, base, lotes = [], pos = null, v = null, etapa = 0, tela = 'lotes', busca = '', filtro = 'todos', enviando = false, temporizador;
+let ap, base, lotes = [], pos = null, v = null, etapa = 0, ficha = null, tela = 'lotes', busca = '', filtro = 'todos', enviando = false, temporizador;
 
 function aviso(t) { $('#aviso').textContent = t; clearTimeout(aviso.t); aviso.t = setTimeout(() => ($('#aviso').textContent = ''), 6000); }
 const seguro = fn => async (...a) => { try { return await fn(...a); } catch (e) { aviso(e.message || 'Algo deu errado. Tente de novo.'); } };
@@ -143,34 +143,62 @@ async function telaAjustes() {
 /* ───── Formulário ───── */
 const guardar = () => db.salvar('visitas', v);
 const adiar = () => { clearTimeout(temporizador); temporizador = setTimeout(seguro(guardar), 400); };
-function campo(c) {
-  const x = v.dados[c.k], n = `name="${c.k}"`, t = `<span>${esc(c.t)}${c.req ? ' (necessário)' : ''}</span>${c.dica ? `<small class="m">${esc(c.dica)}</small>` : ''}`, sec = c.sec ? `<h2>${esc(c.sec)}</h2>` : '';
+function campo(c, d = v.dados) {
+  const x = d[c.k], n = `name="${c.k}"`, t = `<span>${esc(c.t)}${c.req ? ' (necessário)' : ''}</span>${c.dica ? `<small class="m">${esc(c.dica)}</small>` : ''}`, sec = c.sec ? `<h2>${esc(c.sec)}</h2>` : '';
   if (c.multi || (c.op && c.op.length <= 6)) return `${sec}<fieldset class="campo" style="border:0;padding:0;margin:0"><legend class="campo" style="padding:0;font-weight:600">${t}</legend><div class="ops">${(c.multi || c.op).map(o => `<label><input type="${c.multi ? 'checkbox' : 'radio'}" ${n} value="${esc(o)}" ${(c.multi ? (x || []).includes(o) : x === o) ? 'checked' : ''}>${esc(o)}</label>`).join('')}</div></fieldset>`;
   if (c.op) return `${sec}<label class="campo">${t}<select ${n}>${op(c.op, x)}</select></label>`;
   if (c.tipo === 'area') return `${sec}<label class="campo">${t}<textarea ${n}>${esc(x)}</textarea></label>`;
   const m = { numeric: 'inputmode="numeric"', decimal: 'inputmode="decimal"', tel: 'type="tel"', date: 'type="date"' }[c.tipo] || '';
-  return `${sec}<label class="campo">${t}<input ${n} ${m} value="${esc(x)}" autocomplete="off"></label>`;
+  return `${sec}<label class="campo">${t}<input ${n} ${m} value="${esc(x)}" ${c.sugere ? 'list="sug"' : ''} autocomplete="off"></label>`;
 }
+const formulario = (campos, d) => `<form id="f" style="display:grid;gap:16px">${campos.filter(c => visivel(c, d)).map(c => campo(c, d)).join('')}</form>`;
+/** Guarda cada resposta em d. todos: os campos que podem aparecer ou sumir conforme a resposta. */
+function ouvir(campos, d, todos, aoMudar) {
+  $('#f').onsubmit = e => e.preventDefault();
+  $('#f').oninput = e => {
+    const c = campos.find(c => c.k === e.target.name), y = scrollY; if (!c) return;
+    d[c.k] = c.multi ? [...$('#f').querySelectorAll(`[name="${c.k}"]:checked`)].map(i => i.value) : e.target.value; aoMudar?.(c); adiar();
+    // Campo que faz outro aparecer ou sumir: apaga a resposta escondida e redesenha.
+    if (c.op && todos.some(o => o.se)) { for (const o of todos) if (!visivel(o, d)) delete d[o.k]; telaForm().then(() => { scrollTo(0, y); $(`#f [name="${c.k}"]:checked, #f select[name="${c.k}"]`)?.focus({ preventScroll: true }); }); }
+  };
+}
+/* Listas: edificações, árvores e plantações. Cada ficha guarda o id das próprias fotos, que são arquivos comuns da visita. */
+function listaHtml(l, arqs) {
+  const it = v.dados[l.k] || [];
+  return `<p class="m">${esc(l.dica)}</p>${it.map((x, n) => { const f = arqs.find(a => Object.values(x.fotos || {}).includes(a.id)), q = l.cantos ? `${(x.pontos || []).length} canto(s) no GPS` : l.gps ? (x.lat != null ? 'GPS marcado' : 'sem GPS') : ''; return `<button class="cartao item" data-ficha="${n}">${f ? `<img alt="" src="${f.data}">` : ''}<span><b>${esc(nomeItem(l, x, n))}</b><span class="m">${[Object.keys(x.fotos || {}).length + ' foto(s)', q].filter(Boolean).join(' · ')}</span></span></button>`; }).join('')}<button class="b ${it.length ? 's' : ''}" data-nova>Adicionar ${esc(l.um.toLowerCase())}</button>`;
+}
+function telaFicha(l, arqs, topo) {
+  const x = v.dados[l.k][ficha], ponto = (p, i) => `<li>P${i + 1}: ${p.lat}, ${p.lng} <span class="m">± ${p.acc} m</span></li>`;
+  main.innerHTML = `${topo}<h2>${esc(l.um)} ${ficha + 1}</h2>${l.sugere ? `<datalist id="sug">${Object.keys(l.sugere).map(s => `<option value="${esc(s)}">`).join('')}</datalist>` : ''}${formulario(l.campos.map(c => (l.sugere && c.k === l.nome ? { ...c, sugere: 1 } : c)), x)}
+  ${l.gps ? `<h2>Posição</h2><button class="b ${x.lat != null ? 's' : ''}" data-marcar>${x.lat != null ? 'Marcar GPS de novo' : 'Marcar GPS aqui'}</button><p class="m">${x.lat != null ? `${x.lat}, ${x.lng} · precisão ± ${x.acc} m` : 'Fique ao lado do tronco.'}</p>` : ''}
+  ${l.cantos ? `<h2>Cantos da construção</h2><p class="m">Vá a cada canto, em sequência, e marque o GPS. São pelo menos 3 cantos para desenhar.</p><ol class="cantos">${(x.pontos || []).map(ponto).join('')}</ol><div class="linha"><button class="b" data-marcar>Marcar canto P${(x.pontos || []).length + 1}</button>${(x.pontos || []).length ? '<button class="b s" data-desfazer>Apagar o último</button>' : ''}</div>` : ''}
+  <h2>Fotos</h2><div class="arqs">${l.fotos.map(([s, t]) => { const a = arqs.find(a => a.id === x.fotos?.[s]); return a ? `<figure><img alt="${esc(t)}" src="${a.data}"><figcaption>${esc(t)}</figcaption><button data-remover="${a.id}">Remover</button></figure>` : `<figure class="vaga"><figcaption>${esc(t)}</figcaption><label>Tirar foto<input type="file" accept="image/*" capture="environment" data-foto="camera" data-vaga="${s}"></label><label>Da galeria<input type="file" accept="image/*" data-foto="galeria" data-vaga="${s}"></label></figure>`; }).join('')}</div>
+  <div class="linha"><button class="b p" data-excluir>Remover ${esc(l.um.toLowerCase())}</button><button class="b" data-pronto>Pronto</button></div>`;
+  ouvir(l.campos, x, l.campos, c => {
+    const s = c.k === l.nome && l.sugere?.[x[c.k]]; if (!s) return;
+    // Nome conhecido: completa os outros nomes, sem apagar o que foi digitado à mão.
+    for (const k in s) if (!x[k] || Object.values(l.sugere).some(o => o[k] === x[k])) { x[k] = s[k]; const i = $(`#f [name="${k}"]`); if (i) i.value = s[k]; }
+  });
+}
+/** Tira das fichas a referência a uma foto apagada. */
+const soltarFoto = id => { for (const l of LISTAS) for (const x of v.dados[l.k] || []) for (const s in x.fotos) if (x.fotos[s] === id) delete x.fotos[s]; };
 async function telaForm() {
   const E = etapas(v.tipo), ult = etapa === E.length, arqs = await db.arquivosDe(v.id);
   const topo = `<div class="linha"><button class="b s" data-sair>Salvar e sair</button></div><h1>${v.tipo === 'cadastro' ? 'Cadastro' : 'Tentativa de acesso'} · ${esc(v.lote || 'lote fora da lista')}</h1><div class="passos">${[...E, 0].map((_, i) => `<button data-etapa="${i}" class="${i <= etapa ? 'on' : ''}" aria-label="Etapa ${i + 1}"></button>`).join('')}</div>`;
+  const l = E[etapa]?.lista;
+  if (l && ficha != null && !v.dados[l.k]?.[ficha]) ficha = null;
+  if (l && ficha != null) return telaFicha(l, arqs, topo);
   if (!ult) {
-    main.innerHTML = `${topo}<h2>${etapa + 1}. ${esc(E[etapa].titulo)}</h2><form id="f" style="display:grid;gap:16px">${E[etapa].campos.filter(c => visivel(c, v.dados)).map(campo).join('')}</form><div class="linha">${etapa ? `<button class="b s" data-etapa="${etapa - 1}">Voltar</button>` : ''}<button class="b" data-etapa="${etapa + 1}">Avançar</button></div>`;
-    $('#f').onsubmit = e => e.preventDefault();
-    $('#f').oninput = e => {
-      const c = E[etapa].campos.find(c => c.k === e.target.name), y = scrollY; if (!c) return;
-      v.dados[c.k] = c.multi ? [...$('#f').querySelectorAll(`[name="${c.k}"]:checked`)].map(i => i.value) : e.target.value; adiar();
-      // Campo que faz outro aparecer ou sumir: apaga a resposta escondida e redesenha.
-      if (c.op && E.some(p => p.campos.some(o => o.se))) { for (const o of E.flatMap(p => p.campos)) if (!visivel(o, v.dados)) delete v.dados[o.k]; telaForm().then(() => { scrollTo(0, y); $(`#f [name="${c.k}"]:checked, #f select[name="${c.k}"]`)?.focus({ preventScroll: true }); }); }
-    };
+    main.innerHTML = `${topo}<h2>${etapa + 1}. ${esc(E[etapa].titulo)}</h2>${l ? listaHtml(l, arqs) : ''}${formulario(E[etapa].campos, v.dados)}<div class="linha">${etapa ? `<button class="b s" data-etapa="${etapa - 1}">Voltar</button>` : ''}<button class="b" data-etapa="${etapa + 1}">Avançar</button></div>`;
+    ouvir(E[etapa].campos, v.dados, E.flatMap(p => p.campos));
     return;
   }
-  const imp = impedimentos(v, arqs), br = emBranco(v);
+  const imp = impedimentos(v, arqs), br = emBranco(v), le = lembretes(v, arqs), rot = rotulos(v.dados);
   main.innerHTML = `${topo}<h2>${etapa + 1}. GPS, fotos e documentos</h2><button class="b ${v.geo ? 's' : ''}" data-gps>${v.geo ? 'Capturar GPS de novo' : 'Capturar GPS'}</button><p class="m">${v.geo ? `${v.geo.lat}, ${v.geo.lng} · precisão ± ${v.geo.acc} m` : 'Fique no imóvel ou no ponto da tentativa.'}</p>${v.geo ? '' : `<label><input type="checkbox" id="sg" ${v.semGps ? 'checked' : ''}> Não há sinal de GPS aqui</label>`}
   <h2>Fotos</h2><label class="campo"><span>O que a foto mostra</span><select id="tf">${op(FOTOS, v.tf || (v.tipo === 'cadastro' ? FOTOS[0] : 'Evidência da tentativa'))}</select></label><div class="linha"><label class="b">Tirar foto<input type="file" accept="image/*" capture="environment" data-foto="camera"></label><label class="b s">Da galeria<input type="file" accept="image/*" multiple data-foto="galeria"></label></div>
   <h2>Documentos</h2><label class="campo"><span>Tipo do documento</span><select id="td">${op(DOCS, v.td)}</select></label><div class="linha"><label class="b">Fotografar página<input type="file" accept="image/*" capture="environment" data-doc></label><label class="b s">Anexar PDF ou imagem<input type="file" accept="application/pdf,image/*" multiple data-doc></label></div>
-  <div class="arqs">${arqs.map(a => `<figure>${a.data.startsWith('data:image') ? `<img alt="${esc(a.tipo)}" src="${a.data}">` : '<div class="pdf">PDF</div>'}<figcaption>${esc(a.tipo)}</figcaption><button data-remover="${a.id}">Remover</button></figure>`).join('')}</div>
-  <h2>Revisão</h2>${imp.length ? `<div class="aviso"><b>Falta para concluir:</b><br>${imp.map(i => `<button class="b s" style="margin-top:8px;width:100%" data-etapa="${i.etapa}">${esc(i.texto)}</button>`).join('')}</div>` : ''}${br.length ? `<p class="m">Em branco na ficha da Âmbar: ${esc(br.join(', '))}. Dá para concluir, mas a ficha fica incompleta.</p>` : ''}<div class="linha"><button class="b s" data-etapa="${etapa - 1}">Voltar</button><button class="b" data-concluir ${imp.length ? 'disabled' : ''}>Concluir visita</button></div>`;
+  <div class="arqs">${arqs.map(a => `<figure>${a.data.startsWith('data:image') ? `<img alt="${esc(a.tipo)}" src="${a.data}">` : '<div class="pdf">PDF</div>'}<figcaption>${esc(rot[a.id] || a.tipo)}</figcaption><button data-remover="${a.id}">Remover</button></figure>`).join('')}</div>
+  <h2>Revisão</h2>${imp.length ? `<div class="aviso"><b>Falta para concluir:</b><br>${imp.map(i => `<button class="b s" style="margin-top:8px;width:100%" data-etapa="${i.etapa}" ${i.item != null ? `data-item="${i.item}"` : ''}>${esc(i.texto)}</button>`).join('')}</div>` : ''}${br.length ? `<p class="m">Em branco na ficha da Âmbar: ${esc(br.join(', '))}. Dá para concluir, mas a ficha fica incompleta.</p>` : ''}${le.map(t => `<p class="m">${esc(t)}</p>`).join('')}<div class="linha"><button class="b s" data-etapa="${etapa - 1}">Voltar</button><button class="b" data-concluir ${imp.length ? 'disabled' : ''}>Concluir visita</button></div>`;
   $('#tf').onchange = e => { v.tf = e.target.value; adiar(); }; $('#td').onchange = e => { v.td = e.target.value; adiar(); };
   if ($('#sg')) $('#sg').onchange = e => { v.semGps = e.target.checked; adiar(); telaForm(); };
 }
@@ -180,16 +208,20 @@ async function iniciar(tipo, lote) {
   if (l?.m && /\/(RO|AM)$/.test(l.m)) v.dados.municipio = l.m;
   if (l?.n && tipo === 'cadastro') v.dados.denominacao = l.n;
   if (l?.va && tipo === 'cadastro') v.dados.anterior = 'Sim'; // abre a conferência com a empresa anterior
-  await guardar(); etapa = 0; ir('form');
+  await guardar(); etapa = 0; ficha = null; ir('form');
   gps().then(g => { if (v && !v.geo && !v.semGps && Date.now() - Date.parse(v.inicio) < 60000) { v.geo = g; adiar(); } }).catch(() => {});
 }
 async function anexar(input) {
-  const doc = 'doc' in input.dataset, tipo = $(doc ? '#td' : '#tf').value, origem = doc ? 'documento' : input.dataset.foto, atual = v;
+  const doc = 'doc' in input.dataset, vaga = input.dataset.vaga, l = vaga && etapas(v.tipo)[etapa].lista, x = l && v.dados[l.k][ficha];
+  // O carimbo da foto não leva o número da ficha, que muda se outra for removida.
+  const tipo = l ? (l.fotos.length > 1 ? `${l.um} - ${l.fotos.find(f => f[0] === vaga)[1]}` : l.um) : $(doc ? '#td' : '#tf').value, origem = doc ? 'documento' : input.dataset.foto, atual = v;
   if (!tipo) throw new Error(doc ? 'Escolha primeiro o tipo do documento.' : 'Escolha primeiro o que a foto mostra.');
   aviso('Preparando arquivo…');
   for (const f of [...input.files]) {
-    const r = f.type === 'application/pdf' ? await lerPdf(f) : await prepararFoto(f, { lote: atual.lote, tipo, geo: atual.geo, origem, carimbo: !doc });
-    await db.salvar('arquivos', { id: uuid(), visita: atual.id, classe: doc ? 'documento' : 'foto', tipo, origem, ...r });
+    const r = f.type === 'application/pdf' ? await lerPdf(f) : await prepararFoto(f, { lote: atual.lote, tipo, geo: x?.lat != null ? x : atual.geo, origem, carimbo: !doc }), id = uuid();
+    if (r.geo) r.geo = { lat: r.geo.lat, lng: r.geo.lng, acc: r.geo.acc, at: r.geo.at };
+    await db.salvar('arquivos', { id, visita: atual.id, classe: doc ? 'documento' : 'foto', tipo, origem, ...r });
+    if (x) { (x.fotos ??= {})[vaga] = id; await db.salvar('visitas', atual); }
   }
   aviso('Arquivo salvo no aparelho.'); if (v === atual && tela === 'form') { const y = scrollY; await telaForm(); scrollTo(0, y); }
 }
@@ -203,16 +235,29 @@ document.addEventListener('click', seguro(async e => {
   else if ('novo' in d) { loteAtual = ''; main.innerHTML = '<button class="b s" data-ir="lotes">← Lotes</button><h1>Lote fora da lista</h1><p>Use para posse ou imóvel sem parcela SIGEF. O código (NCII-L…) é dado pelo sistema quando a visita chega ao Google.</p><button class="b" data-iniciar="cadastro">Fui atendido: fazer cadastro</button><button class="b s" data-iniciar="tentativa">Não consegui: registrar tentativa (RAI)</button>'; }
   else if ('lote' in d) { loteAtual = d.lote; if (!lotes.some(l => l.c === d.lote)) throw new Error('Este lote ainda não está na lista. Atualize os lotes em Ajustes.'); ir('lote'); }
   else if ('iniciar' in d) await iniciar(d.iniciar, loteAtual);
-  else if ('etapa' in d) { clearTimeout(temporizador); await guardar(); etapa = +d.etapa; scrollTo(0, 0); await telaForm(); }
+  else if ('etapa' in d) { clearTimeout(temporizador); await guardar(); etapa = +d.etapa; ficha = d.item ? +d.item : null; scrollTo(0, 0); await telaForm(); }
+  else if ('nova' in d) { const k = etapas(v.tipo)[etapa].lista.k; ficha = (v.dados[k] ??= []).push({}) - 1; await guardar(); scrollTo(0, 0); await telaForm(); }
+  else if ('ficha' in d) { ficha = +d.ficha; scrollTo(0, 0); await telaForm(); }
+  else if ('pronto' in d) { clearTimeout(temporizador); await guardar(); ficha = null; scrollTo(0, 0); await telaForm(); }
+  else if ('marcar' in d) {
+    const l = etapas(v.tipo)[etapa].lista, x = v.dados[l.k][ficha], atual = v; b.disabled = true; b.textContent = 'Buscando GPS…';
+    try { const g = await gps(); l.cantos ? (x.pontos ??= []).push(g) : Object.assign(x, g); await db.salvar('visitas', atual); } finally { if (v === atual && tela === 'form') { const y = scrollY; await telaForm(); scrollTo(0, y); } }
+  }
+  else if ('desfazer' in d) { v.dados[etapas(v.tipo)[etapa].lista.k][ficha].pontos.pop(); await guardar(); const y = scrollY; await telaForm(); scrollTo(0, y); }
+  else if ('excluir' in d) {
+    const l = etapas(v.tipo)[etapa].lista, x = v.dados[l.k][ficha];
+    if (!Object.keys(x).length || confirm(`Remover esta ficha e as fotos dela?`)) { clearTimeout(temporizador); v.dados[l.k].splice(ficha, 1); if (!v.dados[l.k].length) delete v.dados[l.k]; await guardar(); for (const id of Object.values(x.fotos || {})) await db.apagar('arquivos', id); ficha = null; scrollTo(0, 0); await telaForm(); }
+  }
   else if ('sair' in d) { clearTimeout(temporizador); await guardar(); v = null; ir('visitas'); }
   else if ('gps' in d) { b.disabled = true; b.textContent = 'Buscando GPS…'; try { v.geo = await gps(); v.semGps = false; await guardar(); } finally { const y = scrollY; await telaForm(); scrollTo(0, y); } }
-  else if ('remover' in d) { if (confirm('Remover este arquivo da visita?')) { await db.apagar('arquivos', d.remover); const y = scrollY; await telaForm(); scrollTo(0, y); } }
+  else if ('remover' in d) { if (confirm('Remover este arquivo da visita?')) { soltarFoto(d.remover); await guardar(); await db.apagar('arquivos', d.remover); const y = scrollY; await telaForm(); scrollTo(0, y); } }
   else if ('concluir' in d) {
     clearTimeout(temporizador); if (impedimentos(v, await db.arquivosDe(v.id)).length) return telaForm();
+    const rot = rotulos(v.dados); for (const a of await db.arquivosDe(v.id)) if (rot[a.id] && a.tipo !== rot[a.id]) await db.salvar('arquivos', { ...a, tipo: rot[a.id] });
     Object.assign(v, { estado: 'pendente', fim: new Date().toISOString(), receipt: uuid() }); await guardar(); v = null; ir('visitas'); aviso('Visita concluída e salva no aparelho.'); enviar();
   }
-  else if ('abrir' in d) { v = await db.ler('visitas', d.abrir); etapa = 0; ir('form'); }
-  else if ('reabrir' in d) { if (enviando) throw new Error('Espere o envio terminar.'); const r = await db.ler('visitas', d.reabrir); if (r.estado !== 'pendente' || r.confirmada) return ir('visitas'); delete r.erro; r.estado = 'rascunho'; await db.salvar('visitas', r); v = r; etapa = 0; ir('form'); }
+  else if ('abrir' in d) { v = await db.ler('visitas', d.abrir); etapa = 0; ficha = null; ir('form'); }
+  else if ('reabrir' in d) { if (enviando) throw new Error('Espere o envio terminar.'); const r = await db.ler('visitas', d.reabrir); if (r.estado !== 'pendente' || r.confirmada) return ir('visitas'); delete r.erro; r.estado = 'rascunho'; await db.salvar('visitas', r); v = r; etapa = 0; ficha = null; ir('form'); }
   else if ('apagar' in d) { if (confirm('Apagar este rascunho e as fotos dele? Não dá para desfazer.')) { for (const a of await db.arquivosDe(d.apagar)) await db.apagar('arquivos', a.id); await db.apagar('visitas', d.apagar); ir('visitas'); } }
   else if ('exportar' in d) { const u = URL.createObjectURL(new Blob([JSON.stringify({ app: 'stengeo-campo', em: new Date().toISOString(), visitas: await db.todos('visitas'), arquivos: await db.todos('arquivos') })], { type: 'application/json' })), a = document.createElement('a'); a.href = u; a.download = `copia-stengeo-campo-${new Date().toISOString().slice(0, 10)}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(u), 60000); }
   else if ('limpar' in d) { if (confirm('Apagar deste celular as fotos e os documentos já confirmados pelo Google?')) { const ok = new Set((await db.todos('visitas')).filter(r => r.estado === 'enviada').map(r => r.id)); for (const a of await db.todos('arquivos')) if (a.enviado && ok.has(a.visita)) await db.apagar('arquivos', a.id); ir('ajustes'); } }
