@@ -7,7 +7,7 @@ const abrir = () => (db ??= new Promise((ok, no) => {
     r.result.createObjectStore('visitas', { keyPath: 'id' });
     r.result.createObjectStore('arquivos', { keyPath: 'id' }).createIndex('visita', 'visita');
   };
-  r.onsuccess = () => ok(r.result);
+  r.onsuccess = () => { r.result.onversionchange = () => { r.result.close(); db = null; }; ok(r.result); };
   r.onerror = () => { db = null; no(new Error('O navegador não liberou o armazenamento. Não use aba anônima.')); };
 }));
 async function tx(loja, modo, fn) {
@@ -24,4 +24,6 @@ export const todos = loja => tx(loja, 'readonly', s => s.getAll());
 export const ler = (loja, id) => tx(loja, 'readonly', s => s.get(id));
 export const salvar = (loja, o) => tx(loja, 'readwrite', s => s.put(o));
 export const apagar = (loja, id) => tx(loja, 'readwrite', s => s.delete(id));
+/** Só os identificadores, sem carregar as fotos na memória. */
+export const idsDe = visita => tx('arquivos', 'readonly', s => s.index('visita').getAllKeys(visita));
 export const arquivosDe = visita => tx('arquivos', 'readonly', s => s.index('visita').getAll(visita));

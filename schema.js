@@ -12,7 +12,7 @@ const naoRecusou = se('autorizacao', 'Assinada', 'Pendente');
 const TEST_AUT = [1, 2].flatMap(n => [
   { k: `aut${n}Nome`, t: `Testemunha ${n}: nome`, se: naoRecusou, sec: n === 1 ? 'Testemunhas da autorização' : '', dica: n === 1 ? 'Vão no documento 7.9. Se não houve testemunha, deixe em branco.' : '' },
   { k: `aut${n}Rg`, t: 'RG', se: naoRecusou }, { k: `aut${n}Cpf`, t: 'CPF', se: naoRecusou, tipo: 'numeric' }]);
-export const FUNCOES = ['Cadastrador', 'Topógrafo', 'Florestal / botânico', 'Engenheiro', 'Coordenação', 'Outro'];
+export const FUNCOES = ['Cadastrador', 'Topógrafo', 'Florestal / botânico', 'Engenheiro', 'Geólogo', 'Coordenação', 'Outro'];
 export const MUNICIPIOS = ['Porto Velho/RO', 'Canutama/AM', 'Humaitá/AM'];
 export const DOC_AUTORIZACAO = 'Autorização de passagem assinada';
 export const FOTOS = ['Frente do imóvel', 'Acesso', 'Placa ou identificação', 'Benfeitoria', 'Plantação ou vegetação', 'Divisa ou marco', 'Evidência da tentativa', 'Outra'];
@@ -95,7 +95,7 @@ export function impedimentos(v, arqs) {
   return out;
 }
 /** Obrigatórios do modelo que ficaram em branco: não impedem, mas aparecem na revisão. */
-export const emBranco = v => etapas(v.tipo).flatMap(p => p.campos).filter(c => c.t.endsWith('*') && visivel(c, v.dados) && !(Array.isArray(v.dados[c.k]) ? v.dados[c.k].length : String(v.dados[c.k] || '').trim())).map(c => c.t.slice(0, -1));
+export const emBranco = v => (v.so == null ? etapas(v.tipo) : [etapas(v.tipo)[v.so]]).flatMap(p => p.campos).filter(c => c.t.endsWith('*') && visivel(c, v.dados) && !(Array.isArray(v.dados[c.k]) ? v.dados[c.k].length : String(v.dados[c.k] || '').trim())).map(c => c.t.slice(0, -1));
 
 /** O que deixa os documentos da Âmbar incompletos. Só lembra, não impede. */
 export function lembretes(v, arqs) {
