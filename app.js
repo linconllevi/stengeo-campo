@@ -2,7 +2,7 @@ import * as db from './storage.js';
 import { prepararFoto, lerPdf } from './photo.js';
 import { etapas, visivel, impedimentos, emBranco, lembretes, rotulos, nomeItem, LISTAS, FUNCOES, FOTOS, DOCS } from './schema.js';
 
-const VERSAO = '1.5'; // mude junto com sw.js
+const VERSAO = '1.6'; // mude junto com sw.js
 const $ = s => document.querySelector(s), main = $('#main');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const uuid = () => crypto.randomUUID();
@@ -91,9 +91,9 @@ function telaRegistro() {
     try { const r = await chamar('register', { profile: Object.fromEntries(new FormData(e.target)) }); ap.token = r.deviceToken; ap.user = r.user; await db.set('aparelho', ap); desenhar(); enviar(); } finally { b.disabled = false; }
   });
 }
-const COR = { 'Em revisão': 'rv', 'Impedido': 'er', 'Concluído': 'ok', 'Em andamento': 'an', 'Programado': 'an', 'Aguardando proprietário': 'at', 'Aguardando Âmbar': 'at' };
+const COR = { 'Visita dispensada - liberado': 'ds', 'Visita dispensada - judicial': 'ds', 'Em revisão': 'rv', 'Impedido': 'er', 'Concluído': 'ok', 'Em andamento': 'an', 'Programado': 'an', 'Aguardando proprietário': 'at', 'Aguardando Âmbar': 'at' };
 const prioridade = x => x.va && (!x.cf || x.cf === 'A confirmar');
-const FILTROS = { todos: ['Todos', () => true], prio: ['Prioridade', prioridade], rev: ['Em revisão', x => x.s === 'Em revisão'], prog: ['Programados', x => x.s === 'Programado'], fazer: ['A visitar', x => x.t === '0'], feitos: ['Visitados', x => x.t !== '0'], imp: ['Impedidos', x => x.s === 'Impedido'] };
+const FILTROS = { todos: ['Todos', () => true], prio: ['Prioridade', prioridade], rev: ['Em revisão', x => x.s === 'Em revisão'], prog: ['Programados', x => x.s === 'Programado'], fazer: ['A visitar', x => x.t === '0' && COR[x.s] !== 'ds'], disp: ['Visita dispensada', x => COR[x.s] === 'ds'], feitos: ['Visitados', x => x.t !== '0'], imp: ['Impedidos', x => x.s === 'Impedido'] };
 const selo = x => `${prioridade(x) ? '<span class="chip pr">Confirmar em campo</span>' : ''}<span class="chip ${COR[x.s] || ''}">${esc(x.s)}</span>`;
 function cartoes() {
   const q = busca.toLowerCase().trim();
@@ -122,7 +122,7 @@ function croqui(l) {
 const plantas = c => { const p = (base.ant || []).filter(a => a.c.includes(c)).map(a => a.p); return p.length ? ` (planta ${p.join(', ')})` : ''; };
 function telaLote() {
   const l = lotes.find(x => x.c === loteAtual); if (!l) return ir('lotes');
-  main.innerHTML = `<button class="b s" data-ir="lotes">← Lotes</button><section class="bloco"><h1>${esc(l.c)}</h1><p class="nome">${esc(l.n)}</p><dl class="dados">${[['Município', l.m], ['Gleba', l.gl], ['Trecho', l.k0 != null ? `km ${String(l.k0).replace('.', ',')} a ${String(l.k1).replace('.', ',')}` : ''], ['Estruturas', l.k0 != null ? l.e || 'nenhuma' : ''], ['Matrícula', l.k0 != null ? l.mat || 'não informada' : ''], ['Área', l.area > 0 ? String(l.area).replace('.', ',') + ' ha' : ''], ['Programado para', l.p]].filter(x => x[1]).map(x => `<div><dt>${x[0]}</dt><dd>${esc(x[1])}</dd></div>`).join('')}</dl><p>${selo(l)} <span class="chip">${esc(l.a)}</span> ${l.au ? `<span class="chip">Autorização: ${esc(l.au)}</span>` : ''}</p></section>${prioridade(l) ? '<div class="aviso"><b>Prioridade.</b> A empresa anterior já levantou este lote' + plantas(l.c) + '. Confirme se houve mudança.</div>' : ''}${l.j ? `<div class="aviso">Pode ser a mesma propriedade de ${esc(l.j)}. Confira com o proprietário.</div>` : ''}
+  main.innerHTML = `<button class="b s" data-ir="lotes">← Lotes</button><section class="bloco"><h1>${esc(l.c)}</h1><p class="nome">${esc(l.n)}</p><dl class="dados">${[['Município', l.m], ['Gleba', l.gl], ['Trecho', l.k0 != null ? `km ${String(l.k0).replace('.', ',')} a ${String(l.k1).replace('.', ',')}` : ''], ['Estruturas', l.k0 != null ? l.e || 'nenhuma' : ''], ['Matrícula', l.k0 != null ? l.mat || 'não informada' : ''], ['Área', l.area > 0 ? String(l.area).replace('.', ',') + ' ha' : ''], ['Programado para', l.p]].filter(x => x[1]).map(x => `<div><dt>${x[0]}</dt><dd>${esc(x[1])}</dd></div>`).join('')}</dl><p>${selo(l)} <span class="chip">${esc(l.a)}</span> ${l.au ? `<span class="chip">Autorização: ${esc(l.au)}</span>` : ''}</p></section>${prioridade(l) ? '<div class="aviso"><b>Prioridade.</b> A empresa anterior já levantou este lote' + plantas(l.c) + '. Confirme se houve mudança.</div>' : ''}${COR[l.s] === 'ds' ? '<div class="aviso"><b>Não precisa de visita.</b> A Âmbar tirou este lote da programação.</div>' : ''}${l.j ? `<div class="aviso">Pode ser a mesma propriedade de ${esc(l.j)}. Confira com o proprietário.</div>` : ''}
   <button class="b" data-iniciar="cadastro">Fui atendido: fazer cadastro</button><button class="b s" data-iniciar="tentativa">Não consegui: registrar tentativa (RAI)</button>${l.lat ? `<a class="b s" style="text-align:center;text-decoration:none" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${l.lat},${l.lon}">Traçar rota no Google Maps</a>` : ''}${croqui(l)}`;
 }
 async function telaVisitas() {
