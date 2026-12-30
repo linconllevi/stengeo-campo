@@ -2,7 +2,7 @@ import * as db from './storage.js';
 import { prepararFoto, lerPdf } from './photo.js';
 import { etapas, visivel, impedimentos, emBranco, lembretes, rotulos, nomeItem, cpfValido, LISTAS, FUNCOES, FOTOS, DOCS } from './schema.js';
 
-const VERSAO = '1.8'; // mude junto com sw.js
+const VERSAO = '1.9'; // mude junto com sw.js
 const $ = s => document.querySelector(s), main = $('#main');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const uuid = () => crypto.randomUUID();
@@ -25,17 +25,31 @@ async function chamar(action, extra = {}) {
 }
 async function atualizarBase() {
   const r = await chamar('base', { versao: base?.versao });
+  const antes = base?.num;
   if (r.base) base = { versao: r.versao, ...r.base };
   if (!base) throw new Error('A lista de lotes não veio completa. Tente de novo.');
   base.situacao = r.lotes; base.em = new Date().toISOString();
   await db.set('base', base); montarLotes();
+  if (loteAtual && antes != null) { const x = { lote: loteAtual, num: antes }; emDia(x); loteAtual = x.lote; } // a tela aberta continua no mesmo lote
+  for (const x of await db.todos('visitas')) if (x.id !== v?.id && emDia(x)) await db.salvar('visitas', x);
+  if (v && emDia(v)) await guardar();
+}
+/** Depois de uma troca de códigos, põe na visita guardada o código que o lote tem hoje. Diz se mudou. */
+function emDia(r) {
+  const T = base?.trocas || [], i = T.findIndex(t => t.id === r.num), j = T.findIndex(t => t.id === base?.num);
+  // Sem numeração conhecida ou já enviada sem ela: fica como está. O Google confere de novo na chegada.
+  if (r.num == null || (r.num && i < 0) || j <= i || ((r.confirmada || r.estado === 'enviada') && !r.numGoogle)) return false;
+  let c = T.slice(i + 1, j + 1).reduce((x, t) => t.de[x] || x, r.lote);
+  if (j === T.length - 1) c = base.juntas?.[c] || c;
+  r.num = base.num; r.lote = c;
+  return true;
 }
 function montarLotes() {
   const g = Object.fromEntries((base?.lotes || []).map(l => [l.c, l]));
   // Códigos livres (sem parcela e sem nome) não aparecem: são atribuídos pelo receptor.
   lotes = (base?.situacao || []).map(s => ({ ...g[s.c], e: g[s.c]?.t, area: g[s.c]?.a, ...s })).filter(l => l.n || l.sg || l.t !== '0').sort((a, b) => (ordem(a) < ordem(b) ? -1 : 1));
 }
-const ordem = l => (l.cb ? '1' + l.cb : '0') + l.c; // a sequência da Âmbar é a da linha, de Porto Velho a Humaitá
+const ordem = l => l.c; // o código segue a linha, de Porto Velho a Humaitá
 // Um código da Âmbar é um lote, mesmo quando ocupa duas parcelas e tem duas linhas. Vale a linha mais visitada.
 function unicos(l) { const m = new Map(); for (const x of l) { const k = x.cb || x.c, y = m.get(k); if (!y || +x.t > +y.t) m.set(k, x); } return [...m.values()]; }
 const trecho = l => (l.k0 == null ? '' : 'km ' + String(l.k0).replace('.', ',') + (l.k1 != null && l.k1 !== l.k0 ? ' a ' + String(l.k1).replace('.', ',') : ''));
@@ -57,7 +71,7 @@ async function enviarTudo(manual) {
           const { id, receipt, tipo, lote, num, inicio, fim, geo, dados } = r;
           const x = await chamar('submit', { record: { id, receipt, tipo, lote, num: num || '', inicio, fim, geo, dados, fotos: arqs.filter(a => a.classe === 'foto').length, docs: arqs.filter(a => a.classe === 'documento').length } });
           if (x.id !== id || x.receipt !== receipt) throw new Error('O Google não confirmou o recibo da visita.');
-          Object.assign(r, { confirmada: true, lote: x.codigo, rai: x.rai }); await db.salvar('visitas', r);
+          Object.assign(r, { confirmada: true, lote: x.codigo, rai: x.rai }, x.num == null ? {} : { num: x.num, numGoogle: true }); await db.salvar('visitas', r);
         }
         for (const a of arqs) if (!a.enviado) {
           const { id, visita, classe, tipo, at, geo, origem, data } = a;
@@ -129,7 +143,7 @@ async function trazerCopias() {
         const a = conferirArquivo((await chamar('copiaArquivoLer', { id: c.id, arquivo: i })).arquivo);
         if (a.visita === r.id) await db.salvar('arquivos', { ...a, tipo: rotulos(r.dados)[a.id] || a.tipo });
       }
-      if (!(await db.ler('visitas', r.id))) { await db.salvar('visitas', r); n++; }
+      if (!(await db.ler('visitas', r.id))) { emDia(r); await db.salvar('visitas', r); n++; }
     } catch (e) { falhou++; if (e.code !== 'ERROR' && !navigator.onLine) break; }
   }
   achadas = []; if (falhou) await procurarCopias().catch(() => {});
