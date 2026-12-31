@@ -19,7 +19,7 @@ export const TIPOS = { cadastro: 'Cadastro', tentativa: 'Tentativa de acesso', f
 export const MUNICIPIOS = ['Porto Velho/RO', 'Canutama/AM', 'Humaitá/AM'];
 export const DOC_AUTORIZACAO = 'Autorização de passagem assinada';
 export const FOTOS = ['Frente do imóvel', 'Acesso', 'Placa ou identificação', 'Benfeitoria', 'Plantação ou vegetação', 'Divisa ou marco', 'Evidência da tentativa', 'Outra'];
-export const DOCS = [DOC_AUTORIZACAO, 'Ficha de cadastro assinada', 'Relatório de visita assinado', 'RAI assinado', 'RG / CPF', 'Documento do imóvel', 'CCIR / ITR / CAR', 'Inventário ou óbito', 'Documento de herdeiro', 'Outro documento'];
+export const DOCS = [DOC_AUTORIZACAO, 'Ficha de cadastro assinada', 'Relatório de visita assinado', 'RTA assinado', 'RG / CPF', 'Documento do imóvel', 'CCIR / ITR / CAR', 'Inventário ou óbito', 'Documento de herdeiro', 'Outro documento'];
 // * = obrigatório no modelo da Âmbar. O app deixa concluir sem ele, mas a ficha fica como incompleta. req = o app não conclui sem.
 // Primeira etapa do cadastro: confirmar o lote da lista, ou dizer por que ele é novo.
 export const LOCAL = { titulo: 'Confirmar o lote', local: true, campos: [
