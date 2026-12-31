@@ -10,10 +10,11 @@ const abrir = () => (db ??= new Promise((ok, no) => {
   r.onsuccess = () => { r.result.onversionchange = () => { r.result.close(); db = null; }; ok(r.result); };
   r.onerror = () => { db = null; no(new Error('O navegador não liberou o armazenamento. Não use aba anônima.')); };
 }));
+// strict: só dá por salvo depois que o celular gravou de fato, para resistir a bateria que acaba ou app fechado à força.
 async function tx(loja, modo, fn) {
   const d = await abrir();
   return new Promise((ok, no) => {
-    const t = d.transaction(loja, modo), r = fn(t.objectStore(loja));
+    const t = d.transaction(loja, modo, { durability: modo === 'readwrite' ? 'strict' : 'default' }), r = fn(t.objectStore(loja));
     t.oncomplete = () => ok(r?.result);
     t.onerror = t.onabort = () => no(new Error(t.error?.name === 'QuotaExceededError' ? 'O celular está sem espaço. Libere espaço antes de continuar.' : 'Não foi possível salvar no aparelho.'));
   });
