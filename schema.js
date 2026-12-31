@@ -55,9 +55,9 @@ export const CADASTRO = [
 // Anexos 7.6 e 7.7: só o engenheiro florestal.
 export const FLORESTAL = [
   { titulo: 'Acesso, terreno e faixa', anexo: '7.6 e 7.7 Benfeitorias', campos: [
-    { k: 'referencia', t: 'Ponto de referência', dica: 'Ex.: ao lado da escola, depois da ponte' }, { k: 'acesso', t: 'Como se chega ao imóvel', tipo: 'area', dica: 'Estrada ou ramal, distância, condição da via e vegetação na chegada' },
-    { k: 'terrenoFormato', t: 'Formato e relevo', sec: 'Terreno', dica: 'Ex.: terreno retangular e plano' }, { k: 'terrenoCerca', t: 'Cercas e muros', dica: 'Ex.: cercado com arame liso' },
-    { k: 'terrenoCriacao', t: 'Criação e plantio', dica: 'Ex.: criação de gado e plantio de mandioca' }, { k: 'terrenoLazer', t: 'Lazer', dica: 'Quadra, campo, piscina. Se não houver, escreva que não há' },
+    { k: 'referencia', t: 'Ponto de referência', tipo: 'area', dica: 'Ex.: ao lado da escola, depois da ponte' }, { k: 'acesso', t: 'Como se chega ao imóvel', tipo: 'area', dica: 'Estrada ou ramal, distância, condição da via e vegetação na chegada' },
+    { k: 'terrenoFormato', t: 'Formato e relevo', tipo: 'area', sec: 'Terreno', dica: 'Ex.: terreno retangular e plano' }, { k: 'terrenoCerca', t: 'Cercas e muros', tipo: 'area', dica: 'Ex.: cercado com arame liso' },
+    { k: 'terrenoCriacao', t: 'Criação e plantio', tipo: 'area', dica: 'Ex.: criação de gado e plantio de mandioca' }, { k: 'terrenoLazer', t: 'Lazer', tipo: 'area', dica: 'Quadra, campo, piscina. Se não houver, escreva que não há' },
     { k: 'benfeitorias', t: 'O que existe na faixa?', sec: 'Benfeitorias', multi: ['Edificação', 'Cerca', 'Curral', 'Poço', 'Plantação', 'Frutíferas', 'Nenhuma'] }, { k: 'benfeitoriasObs', t: 'Descrição das benfeitorias', tipo: 'area' }] },
   { titulo: 'Edificações na faixa', anexo: '7.7 Benfeitoria não reprodutiva', campos: [], lista: { k: 'edificacoes', um: 'Edificação', artigo: 'a', dica: 'Casa, casa de farinha, galpão, curral, poço. Uma ficha para cada construção. Se não houver, avance.', nome: 'tipo', cantos: true,
     fotos: [['frente', 'Frente'], ['fundo', 'Fundo'], ['direita', 'Lateral direita'], ['esquerda', 'Lateral esquerda'], ['superior', 'Vista superior (drone)'], ['interna1', 'Interna 1'], ['interna2', 'Interna 2'], ['interna3', 'Interna 3']],
@@ -90,6 +90,26 @@ export const etapas = v => (v.tipo === 'tentativa' ? TENTATIVA : v.tipo === 'flo
 export const nomeItem = (l, i, n) => `${l.um} ${n + 1}${i[l.nome] ? ' - ' + i[l.nome] : ''}`;
 /** Nomes dos arquivos das fotos de cada ficha: { id do arquivo: 'Edificação 1 - Frente' }. */
 export const rotulos = d => Object.fromEntries(LISTAS.flatMap(l => (d[l.k] || []).flatMap((i, n) => l.fotos.filter(f => i.fotos?.[f[0]]).map(f => [i.fotos[f[0]], l.fotos.length > 1 ? `${l.um} ${n + 1} - ${f[1]}` : nomeItem(l, i, n).slice(0, 80)]))));
+/* ───── Áudio das descrições ─────
+   v.falas = { id do arquivo: { k, e, s } }. k: campo, ou lista.uid.campo quando é de uma ficha. s: segundos.
+   e: 'falta' (ainda sem texto), 'vazio' (não deu para entender), 'auto' (texto feito do áudio, a conferir), 'ok' (conferido). */
+export function alvoDe(v, k) {
+  const p = k.split('.');
+  if (p.length === 1) { const c = etapas(v).flatMap(e => e.campos).find(c => c.k === k); return c && { d: v.dados, k, c, t: c.t.replace('*', ''), n: k }; }
+  const l = LISTAS.find(l => l.k === p[0]), n = (v.dados[p[0]] || []).findIndex(x => x.uid === p[1]), c = l?.campos.find(c => c.k === p[2]);
+  return n >= 0 && c ? { d: v.dados[p[0]][n], k: p[2], c, t: `${l.um} ${n + 1} - ${c.t}`, n: `${p[0]}.${n + 1}.${p[2]}` } : null;
+}
+/** Áudios cujo campo continua na visita. */
+export const falasDe = v => Object.entries(v.falas || {}).map(([id, f]) => ({ ...f, id, a: alvoDe(v, f.k) })).filter(f => f.a && visivel(f.a.c, f.a.d));
+export const temFala = (v, k) => Object.values(v.falas || {}).some(f => f.k === k);
+export const nomesFalas = v => Object.fromEntries(falasDe(v).map(f => [f.id, ('Áudio - ' + f.a.t).slice(0, 80)]));
+export const SEM_TEXTO = '[Áudio gravado, sem texto. Ouvir no painel.]';
+/** As respostas e os áudios como vão para o Google. Campo que só tem áudio vai com um aviso no lugar do texto. */
+export function paraEnvio(v) {
+  const c = { ...v, dados: JSON.parse(JSON.stringify(v.dados)) }, l = falasDe(c);
+  for (const f of l) if (!String(f.a.d[f.a.k] || '').trim()) f.a.d[f.a.k] = SEM_TEXTO;
+  return { dados: c.dados, falas: l.map(f => ({ k: f.a.n, id: f.id, e: f.e === 'ok' || f.e === 'auto' ? f.e : 'falta' })) };
+}
 const etapaDe = (e, k) => Math.max(0, e.findIndex(p => p.campos.some(c => c.k === k)));
 export const visivel = (c, d) => !c.se || c.se(d);
 export function cpfValido(v) {
@@ -114,7 +134,7 @@ export function acertarConf(v) { for (const c of etapas(v).flatMap(p => p.campos
 /** O que impede concluir. Retorna [{etapa, texto}]. */
 export function impedimentos(v, arqs) {
   const d = v.dados, e = etapas(v), out = [];
-  e.forEach((p, i) => p.campos.forEach(c => { if (aConferir(v, c)) out.push({ etapa: i, texto: 'Confirme ou substitua: ' + c.t.replace('*', '') }); else if ((c.req || v.conf?.[c.k] === 'novo') && visivel(c, d) && !String(d[c.k] || '').trim()) out.push({ etapa: i, texto: 'Preencha: ' + c.t.replace('*', '') }); }));
+  e.forEach((p, i) => p.campos.forEach(c => { if (aConferir(v, c)) out.push({ etapa: i, texto: 'Confirme ou substitua: ' + c.t.replace('*', '') }); else if ((c.req || v.conf?.[c.k] === 'novo') && visivel(c, d) && !String(d[c.k] || '').trim() && !temFala(v, c.k)) out.push({ etapa: i, texto: 'Preencha: ' + c.t.replace('*', '') }); }));
   e.forEach((p, i) => p.lista && (d[p.lista.k] || []).forEach((it, n) => { if (!String(it[p.lista.nome] || '').trim()) out.push({ etapa: i, item: n, texto: `${p.lista.um} ${n + 1}: preencha ${p.lista.campos.find(c => c.req).t.toLowerCase()} ou remova a ficha` }); }));
   if (d.cpf && !documentoValido(d.cpf)) out.push({ etapa: etapaDe(e, 'cpf'), texto: 'O CPF ou CNPJ não confere' });
   if ((d.autorizacao === 'Recusada' || /^Recusa/.test(d.resultado || '')) && !(d.test1Nome?.trim() && d.test2Nome?.trim())) out.push({ etapa: etapaDe(e, 'test1Nome'), texto: 'Na recusa, informe duas testemunhas' });
@@ -124,12 +144,13 @@ export function impedimentos(v, arqs) {
   return out;
 }
 /** Obrigatórios do modelo que ficaram em branco: não impedem, mas aparecem na revisão. */
-export const emBranco = v => (v.so == null ? etapas(v) : [etapas(v)[v.so]]).flatMap(p => p.campos).filter(c => c.t.endsWith('*') && visivel(c, v.dados) && !(Array.isArray(v.dados[c.k]) ? v.dados[c.k].length : String(v.dados[c.k] || '').trim())).map(c => c.t.slice(0, -1));
+export const emBranco = v => (v.so == null ? etapas(v) : [etapas(v)[v.so]]).flatMap(p => p.campos).filter(c => c.t.endsWith('*') && visivel(c, v.dados) && !(Array.isArray(v.dados[c.k]) ? v.dados[c.k].length : String(v.dados[c.k] || '').trim() || temFala(v, c.k))).map(c => c.t.slice(0, -1));
 
 /** O que deixa os documentos da Âmbar incompletos. Só lembra, não impede. */
 export function lembretes(v, arqs) {
-  if (v.tipo === 'tentativa') return [];
-  const d = v.dados, b = d.benfeitorias || [], out = [], n = k => (d[k] || []).length;
+  const d = v.dados, b = d.benfeitorias || [], out = [], n = k => (d[k] || []).length, auto = falasDe(v).filter(f => f.e === 'auto');
+  if (auto.length) out.push(`Texto feito do áudio, sem conferir: ${auto.map(f => f.a.t).join(', ')}. Se puder, leia antes de concluir. Senão, a coordenação confere.`);
+  if (v.tipo === 'tentativa') return out;
   if (v.tipo === 'cadastro' && !arqs.some(a => a.tipo === FOTOS[0])) out.push('Falta a foto “Frente do imóvel”, que vai nos documentos da Âmbar.');
   if (b.includes('Edificação') && !n('edificacoes')) out.push('Você marcou edificação na faixa, mas não fez a ficha dela.');
   if (b.includes('Plantação') && !n('culturas')) out.push('Você marcou plantação na faixa, mas não fez a ficha dela.');
