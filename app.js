@@ -2,7 +2,7 @@ import * as db from './storage.js';
 import { prepararFoto, lerPdf } from './photo.js';
 import { etapas, visivel, impedimentos, emBranco, lembretes, rotulos, nomeItem, cpfValido, documentoValido, daBase, aConferir, valorBase, acertarConf, eFlorestal, TIPOS, LISTAS, FUNCOES, FOTOS, DOCS } from './schema.js';
 
-const VERSAO = '1.11'; // mude junto com sw.js
+const VERSAO = '1.12'; // mude junto com sw.js
 const $ = s => document.querySelector(s), main = $('#main');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const uuid = () => crypto.randomUUID();
