@@ -15,6 +15,7 @@ const TEST_AUT = [1, 2].flatMap(n => [
 export const FUNCOES = ['Cadastrador', 'Topógrafo', 'Engenheiro florestal', 'Engenheiro', 'Geólogo', 'Coordenação', 'Outro'];
 /** Só o engenheiro florestal faz os anexos 7.6 e 7.7. Vale também para a função antiga, Florestal / botânico. */
 export const eFlorestal = u => /florest/i.test(u?.funcao || '');
+export const SEM_GPS = ['Mata fechada, chuva forte ou sem sinal', 'Dentro de construção', 'Localização do celular com defeito', 'Atendimento longe do imóvel', 'Outro motivo'];
 export const TIPOS = { cadastro: 'Cadastro', tentativa: 'Tentativa de acesso', florestal: 'Levantamento florestal' };
 export const MUNICIPIOS = ['Porto Velho/RO', 'Canutama/AM', 'Humaitá/AM'];
 export const DOC_AUTORIZACAO = 'Autorização de passagem assinada';
@@ -129,8 +130,17 @@ export const daBase = (v, k) => v.tipo === 'cadastro' && Array.isArray(v.base?.[
 export const aConferir = (v, c) => daBase(v, c.k) && !v.conf?.[c.k] && visivel(c, v.dados);
 /** Valor da base no formato do campo: lista vira opções marcadas. */
 export const valorBase = (v, c) => (c.multi ? v.base[c.k][0].split(', ').filter(o => c.multi.includes(o)) : v.base[c.k][0]);
+/** CPF, CNPJ e telefone ganham pontos e traços quando a pessoa sai do campo. Fora do tamanho certo, fica como foi digitado. */
+export function mascara(k, v) {
+  const s = String(v ?? '').replace(/\D/g, ''), m = (t, r) => s.replace(t, r);
+  if (/[a-z]/i.test(v ?? '')) return v;
+  if (k === 'cpf' && s.length === 14) return m(/(..)(...)(...)(....)(..)/, '$1.$2.$3/$4-$5');
+  if (/cpf$/i.test(k)) return s.length === 11 ? m(/(...)(...)(...)(..)/, '$1.$2.$3-$4') : v;
+  return s.length === 11 ? m(/(..)(.....)(....)/, '($1) $2-$3') : s.length === 10 ? m(/(..)(....)(....)/, '($1) $2-$3') : v;
+}
+const igualBase = (k, a, b) => a === b || (['cpf', 'telefone'].includes(k) && a.replace(/\D/g, '') === b.replace(/\D/g, '') && /\d/.test(a));
 /** Substituído pelo mesmo valor é conferido. */
-export function acertarConf(v) { for (const c of etapas(v).flatMap(p => p.campos)) if (v.conf?.[c.k] === 'novo' && daBase(v, c.k) && [].concat(v.dados[c.k] ?? '').join(', ').trim() === v.base[c.k][0]) v.conf[c.k] = 'ok'; }
+export function acertarConf(v) { for (const c of etapas(v).flatMap(p => p.campos)) if (v.conf?.[c.k] === 'novo' && daBase(v, c.k) && igualBase(c.k, [].concat(v.dados[c.k] ?? '').join(', ').trim(), v.base[c.k][0])) v.conf[c.k] = 'ok'; }
 /** O que impede concluir. Retorna [{etapa, texto}]. */
 export function impedimentos(v, arqs) {
   const d = v.dados, e = etapas(v), out = [];
@@ -140,7 +150,7 @@ export function impedimentos(v, arqs) {
   if ((d.autorizacao === 'Recusada' || /^Recusa/.test(d.resultado || '')) && !(d.test1Nome?.trim() && d.test2Nome?.trim())) out.push({ etapa: etapaDe(e, 'test1Nome'), texto: 'Na recusa, informe duas testemunhas' });
   if (d.autorizacao === 'Assinada' && !arqs.some(a => a.tipo === DOC_AUTORIZACAO)) out.push({ etapa: e.length, texto: 'Anexe a autorização de passagem assinada' });
   if (!arqs.some(a => a.classe === 'foto')) out.push({ etapa: e.length, texto: 'Tire pelo menos uma foto' });
-  if (!v.geo && !v.semGps) out.push({ etapa: e.length, texto: 'Capture o GPS ou marque que não há sinal' });
+  if (!v.geo && !(v.semGps && v.motivoGps)) out.push({ etapa: e.length, texto: v.semGps ? 'Diga por que a visita ficou sem GPS' : 'Capture o GPS ou marque que não há sinal' });
   return out;
 }
 /** Obrigatórios do modelo que ficaram em branco: não impedem, mas aparecem na revisão. */

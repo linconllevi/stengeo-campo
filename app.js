@@ -1,16 +1,22 @@
 import * as db from './storage.js';
 import { prepararFoto, lerPdf } from './photo.js';
 import * as voz from './voz.js';
-import { etapas, visivel, impedimentos, emBranco, lembretes, rotulos, nomeItem, cpfValido, documentoValido, daBase, aConferir, valorBase, acertarConf, eFlorestal, alvoDe, falasDe, nomesFalas, paraEnvio, TIPOS, LISTAS, FUNCOES, FOTOS, DOCS } from './schema.js';
+import { novoZip, lerZip, bytesDe, dataDe } from './zip.js';
+import { etapas, visivel, impedimentos, emBranco, lembretes, rotulos, nomeItem, cpfValido, documentoValido, daBase, aConferir, valorBase, acertarConf, eFlorestal, alvoDe, falasDe, nomesFalas, paraEnvio, mascara, SEM_GPS, TIPOS, LISTAS, FUNCOES, FOTOS, DOCS } from './schema.js';
 
-const VERSAO = '1.15'; // mude junto com sw.js
+const VERSAO = '1.16'; // mude junto com sw.js
 const $ = s => document.querySelector(s), main = $('#main');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const uuid = () => crypto.randomUUID();
 const op = (l, v, vazio = 'Selecione') => `<option value="">${vazio}</option>` + l.map(o => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('');
-let ap, base, fichas = { v: '', d: {} }, lotes = [], pos = null, v = null, etapa = 0, ficha = null, tela = 'lotes', busca = '', filtro = 'todos', enviando = false, temporizador;
+let ap, base, fichas = { v: '', d: {} }, lotes = [], pos = null, v = null, etapa = 0, ficha = null, tela = 'lotes', busca = '', filtro = 'todos', enviando = false, temporizador, pedidos = [], respostas = {}, pedido = null, minimo = '';
 
 function aviso(t) { $('#aviso').textContent = t; clearTimeout(aviso.t); aviso.t = setTimeout(() => ($('#aviso').textContent = ''), 6000); }
+/** O navegador que abre por dentro do WhatsApp, Instagram ou Facebook tem armazenamento à parte, que se perde. Ali ninguém começa cadastro. */
+const embutido = /; wv\)|FBAN|FBAV|FB_IAB|Instagram|WhatsApp|\bLine\//.test(navigator.userAgent);
+const avisoEmbutido = () => `<div class="aviso"><b>Abra o app no ${/iPhone|iPad/.test(navigator.userAgent) ? 'Safari' : 'Chrome'}.</b> Você está no navegador de dentro de outro aplicativo, como o WhatsApp. O que for guardado aqui pode sumir, por isso não dá para cadastrar por aqui.${/Android/.test(navigator.userAgent) ? `<a class="b" style="text-align:center;text-decoration:none;color:#fff" href="intent://${esc(location.host + location.pathname)}#Intent;scheme=https;package=com.android.chrome;end">Abrir no Chrome</a>` : ''}<button class="b s" data-copiar>Copiar o endereço</button></div>`;
+const menor = (a, b) => { const [x, y] = [a, b].map(t => String(t).split('.').map(Number)); return (x[0] - y[0] || x[1] - y[1]) < 0; };
+const velho = () => Boolean(minimo) && menor(VERSAO, minimo);
 const seguro = fn => async (...a) => { try { return await fn(...a); } catch (e) { aviso(e.message || 'Algo deu errado. Tente de novo.'); } };
 
 /* ───── Receptor ───── */
@@ -65,9 +71,10 @@ async function enviarTudo(manual) {
   enviando = true;
   try {
     let user;
-    try { ({ user } = await chamar('status')); } catch (e) { if (e.code === 'UNKNOWN') { ap.user = { ...ap.user, status: 'Removido' }; await db.set('aparelho', ap); await apagarFichas(); } throw e; }
+    try { const s = await chamar('status'); user = s.user; minimo = s.minimo || ''; if (s.pedidos) { pedidos = s.pedidos; await db.set('pedidos', pedidos); } } catch (e) { if (e.code === 'UNKNOWN') { ap.user = { ...ap.user, status: 'Removido' }; await db.set('aparelho', ap); await apagarFichas(); } throw e; }
     ap.user = user; await db.set('aparelho', ap);
-    if (user.status !== 'Ativo') { await apagarFichas(); if (manual) aviso(user.status === 'Bloqueado' ? 'Seu acesso está bloqueado pela coordenação.' : 'Seu cadastro ainda aguarda liberação.'); return; }
+    if (user.status !== 'Ativo') { await apagarFichas(); if (user.status === 'Aguardando') await atualizarBase().catch(() => {}); if (manual) aviso(user.status === 'Bloqueado' ? 'Seu acesso está bloqueado pela coordenação.' : 'Seu cadastro ainda aguarda liberação.'); return; }
+    if (velho()) throw new Error('Este app está desatualizado. Atualize para enviar. Nada se perdeu.');
     let erro;
     for (const r of (await db.todos('visitas')).filter(x => x.estado === 'pendente').sort((a, b) => (a.fim < b.fim ? -1 : 1))) {
       try {
@@ -91,11 +98,44 @@ async function enviarTudo(manual) {
       await db.salvar('visitas', r);
       if (erro && erro.code !== 'ERROR') break; // sem internet ou acesso: não adianta tentar as outras
     }
+    if (!erro || erro.code === 'ERROR') await enviarRespostas().catch(e => { erro = e; });
     await atualizarBase().catch(() => {});
     for (const x of await abertas()) if (x.estado === 'rascunho') await escreverFalas(x.id);
     if (erro) throw erro;
     if (manual) aviso('Tudo enviado e confirmado pelo Google.');
-  } finally { enviando = false; agendarCopia(1500); if (tela !== 'form' && document.activeElement?.id !== 'q') desenhar(); }
+  } finally { enviando = false; agendarCopia(1500); if (!['form', 'pedido'].includes(tela) && document.activeElement?.id !== 'q') desenhar(); }
+}
+
+/* ───── Correção pedida pela coordenação ─────
+   respostas = { id do pedido: { em, texto, geo, pronta } }. Os arquivos da resposta ficam no banco com visita = id do pedido, até o Google confirmar. */
+const salvarRespostas = () => db.set('respostas', respostas);
+const abertos = () => pedidos.filter(p => !(respostas[p.id]?.pronta && respostas[p.id].em === p.em));
+async function enviarRespostas() {
+  for (const p of [...pedidos]) {
+    const r = respostas[p.id]; if (!r?.pronta || r.em !== p.em) continue;
+    const mandar = async so => { for (const a of await db.arquivosDe(p.id)) if (so ? so.includes(a.id) : !a.enviado) { const { enviado, ...f } = a; if ((await chamar('file', { file: { ...f, visita: p.visita } })).id !== a.id) throw new Error('O Google não confirmou um dos arquivos.'); await db.salvar('arquivos', { ...a, enviado: true }); } };
+    const responder = async () => chamar('responder', { id: p.id, em: p.em, texto: r.texto, geo: r.geo || null, arquivos: await db.idsDe(p.id) });
+    await mandar(); let x = await responder(); if (x.faltam.length) { await mandar(x.faltam); x = await responder(); }
+    if (x.faltam.length) throw new Error('Parte da correção não chegou ao Google. O app envia de novo.');
+    for (const i of await db.idsDe(p.id)) await db.apagar('arquivos', i);
+    delete respostas[p.id]; await salvarRespostas(); pedidos = pedidos.filter(y => y !== p); await db.set('pedidos', pedidos);
+  }
+}
+const avisoPedidos = () => pedidos.map(p => { const r = respostas[p.id], ok = r?.pronta && r.em === p.em; return `<div class="aviso"><b>${ok ? 'Correção respondida, esperando envio' : 'A coordenação pediu uma correção'}</b><br>${esc(p.c)} · ${esc(TIPOS[p.tipo])} de ${esc(p.dia)}<br>${esc(p.texto)}${ok ? '' : `<button class="b" data-pedido="${esc(p.id)}">Corrigir ou justificar</button>`}</div>`; }).join('');
+const avisoVelho = () => (velho() ? '<div class="aviso"><b>Atualize o app para enviar.</b> Esta versão não envia mais. Suas visitas estão guardadas e vão sozinhas depois de atualizar.<button class="b" data-atualizar>Atualizar agora</button></div>' : '');
+async function telaPedido() {
+  const p = pedidos.find(x => x.id === pedido); if (!p) return ir('lotes');
+  if (respostas[p.id]?.em !== p.em) { respostas[p.id] = { ...respostas[p.id], em: p.em, pronta: false }; await salvarRespostas(); }
+  const r = respostas[p.id], arqs = await db.arquivosDe(p.id); if (tela !== 'pedido') return;
+  main.innerHTML = `<button class="b s" data-ir="lotes">← Lotes</button><h1>Correção pedida</h1><section class="bloco"><p class="nome">${esc(p.c)}${p.rai ? ' · ' + esc(p.rai) : ''}</p><p class="m">${esc(TIPOS[p.tipo])} de ${esc(p.dia)}${p.nome ? ' · ' + esc(p.nome) : ''}</p><p><b>${esc(p.texto)}</b></p></section>
+  <label class="campo"><span>O que você corrigiu <em>necessário</em></span><small class="m">Escreva a informação certa. Se não dá para corrigir, diga por quê.</small><textarea id="rt">${esc(r.texto || '')}</textarea></label>
+  <h2>Se o pedido for de foto, documento ou GPS</h2><label class="campo"><span>O que a foto mostra</span><select id="tf">${op(FOTOS, r.tf || FOTOS[0])}</select></label><div class="linha"><label class="b s">Tirar foto<input type="file" accept="image/*" capture="environment" data-foto="camera"></label><label class="b s">Da galeria<input type="file" accept="image/*" multiple data-foto="galeria"></label></div>
+  <label class="campo"><span>Tipo do documento</span><select id="td">${op(DOCS, r.td)}</select></label><div class="linha"><label class="b s">Fotografar página<input type="file" accept="image/*" capture="environment" data-doc></label><label class="b s">Anexar PDF ou imagem<input type="file" accept="application/pdf,image/*" multiple data-doc></label></div>
+  <div class="arqs">${arqs.map(a => `<figure>${a.data.startsWith('data:image') ? `<img alt="${esc(a.tipo)}" src="${a.data}">` : '<div class="pdf">PDF</div>'}<figcaption>${esc(a.tipo)}</figcaption><button data-tirar="${a.id}">Remover</button></figure>`).join('')}</div>
+  <button class="b s" data-gpspedido>${r.geo ? 'Capturar GPS de novo' : 'Capturar GPS novo'}</button>${r.geo ? `<p class="m">${r.geo.lat}, ${r.geo.lng} · precisão ± ${r.geo.acc} m</p>` : '<p class="m">Só se a coordenação pediu o GPS. Fique no imóvel.</p>'}
+  <p class="m">A coordenação confere a resposta antes de aceitar.</p><button class="b" data-responder>Enviar a resposta</button>`;
+  const poe = k => e => { r[k] = e.target.value; clearTimeout(temporizador); temporizador = setTimeout(seguro(salvarRespostas), 400); };
+  $('#rt').oninput = poe('texto'); $('#tf').onchange = poe('tf'); $('#td').onchange = poe('td');
 }
 
 /** Pergunta ao Google se a visita e cada foto estão mesmo gravadas. O que faltar volta para a fila de envio. */
@@ -125,10 +165,13 @@ async function copiar() {
     for (const id in copia.marcas) if (!vivas.has(id)) delete copia.marcas[id];
     for (const { id } of l) {
       const r = await db.ler('visitas', id); if (!r || !['rascunho', 'pendente'].includes(r.estado)) continue;
-      const ids = await db.idsDe(id), m = marcaDe(r, ids); if (copia.marcas[id] === m) continue;
+      const ids = await db.idsDe(id), m = marcaDe(r, ids); if (copia.marcas[id] === m || copia.conflito?.[id] === m) continue;
       try {
         const { erro, ...visita } = r, x = await chamar('copia', { visita: { ...visita, arquivos: ids } }), falta = x.enviada || x.antiga ? [] : ids.filter(i => !(x.tem || []).includes(i));
         for (const [n, i] of falta.entries()) { const a = await db.ler('arquivos', i); if (a) { const { enviado, ...file } = a; await chamar('copiaArquivo', { file, ultimo: n === falta.length - 1 }); } }
+        // O outro celular tem uma versão mais nova e esta também mudou: nenhuma apaga a outra. A pessoa escolhe em Visitas.
+        if (x.antiga) { (copia.conflito ??= {})[id] = m; delete copia.marcas[id]; mudou = true; await salvarCopia(); continue; }
+        if (copia.conflito) delete copia.conflito[id];
         copia.marcas[id] = m; copia.em = new Date().toISOString(); mudou = true; await salvarCopia();
       } catch (e) { if (e.code !== 'ERROR') throw e; if (/não permitida/.test(e.message)) { semCopia = true; break; } } // recusa de uma visita não impede as outras
     }
@@ -144,25 +187,55 @@ function conferirArquivo(a) {
   if (!a || !ID.test(a.id) || !ID.test(a.visita) || !['foto', 'documento', 'audio'].includes(a.classe) || !/^data:(image\/jpeg|application\/pdf|audio\/(webm|mp4|ogg));base64,[A-Za-z0-9+/=]+$/.test(a.data)) throw new Error('A cópia tem um arquivo inválido.');
   return a;
 }
-/** Vê se há visitas desta pessoa guardadas no Drive que não estão neste celular. */
+/** Vê o que esta pessoa tem no Google, feito em qualquer celular ou navegador: o que não está aqui, o que está mais novo lá e o que já foi enviado. */
+let fora = [], sincEm = 0;
 async function procurarCopias() {
   if (ap.user?.status !== 'Ativo' || !navigator.onLine) return;
-  const tem = new Set((await db.todos('visitas')).map(x => x.id));
-  achadas = (await chamar('copiaLista')).copias.filter(c => ID.test(c.id) && !tem.has(c.id) && !copia.apagar.includes(c.id));
+  const x = await chamar('copiaLista'), tem = new Map((await db.todos('visitas')).map(r => [r.id, r]));
+  achadas = x.copias.filter(c => ID.test(c.id) && !tem.has(c.id) && !copia.apagar.includes(c.id));
+  // Já chegou pelo outro celular: aqui deixa de estar aberta. Se foi mexida depois, fica como está, com o aviso.
+  for (const e of x.enviadas || []) {
+    const r = tem.get(e.id); if (!r || !e.outro || !e.completa || !['rascunho', 'pendente'].includes(r.estado) || r.id === v?.id || enviando) continue;
+    if ((r.mudou || r.inicio) <= e.fim) Object.assign(r, { estado: 'enviada', conferida: true, lote: e.lote, rai: e.rai, num: x.num, numGoogle: true, enviadaEm: e.fim }), delete r.erro;
+    else r.erro = 'Esta visita já foi enviada pelo seu outro celular ou navegador. O que foi mudado aqui depois não entrou: peça a correção à coordenação.';
+    await db.salvar('visitas', r);
+  }
+  fora = (x.enviadas || []).filter(e => ID.test(e.id) && !tem.has(e.id)); await db.set('fora', fora);
+  // Continuada no outro celular: traz a versão mais nova, se a daqui está igual à cópia que já tinha sido feita.
+  for (const c of x.copias) {
+    const r = tem.get(c.id); if (!r || !c.completa || r.estado !== 'rascunho' || r.id === v?.id || !(Date.parse(c.atualizada) > Date.parse(r.mudou || r.inicio))) continue;
+    if (copia.marcas[r.id] === marcaDe(r, await db.idsDe(r.id))) await trazerUma(c, true).catch(() => {});
+  }
+}
+/** Ao abrir e ao voltar para o app, no máximo a cada 2 minutos: o que esta pessoa começou em outro lugar aparece aqui sozinho. */
+async function sincronizar() {
+  if (Date.now() - sincEm < 120000 || tela === 'form' || tela === 'pedido') return;
+  sincEm = Date.now(); await procurarCopias(); let n = 0;
+  for (const c of achadas.filter(c => c.completa)) { if (tela === 'form') break; try { await trazerUma(c); n++; } catch (e) { if (!navigator.onLine) break; } }
+  if (n) { achadas = achadas.filter(c => !c.veio); aviso(`${n} visita(s) sua(s) de outro celular ou navegador agora também estão aqui.`); enviar(); }
+  if (['lotes', 'visitas'].includes(tela) && document.activeElement?.id !== 'q') desenhar();
+}
+const sinc = () => (navigator.locks ? navigator.locks.request('stengeo-campo-sinc', { ifAvailable: true }, t => (t ? sincronizar() : undefined)) : sincronizar()).catch(() => {});
+async function trazerUma(c, trocar) {
+  const x = await chamar('copiaLer', { id: c.id }), { arquivos = [], ...r } = x.visita; let faltou = 0;
+  if (conferirVisita(r).id !== c.id) throw new Error('A cópia não confere.');
+  const ja = new Set(await db.idsDe(c.id));
+  for (const i of arquivos) {
+    if (!x.tem.includes(i)) { faltou++; continue; }
+    if (ja.has(i)) continue;
+    const a = conferirArquivo((await chamar('copiaArquivoLer', { id: c.id, arquivo: i })).arquivo);
+    if (a.visita === r.id) await db.salvar('arquivos', { ...a, tipo: rotulosDe(r)[a.id] || a.tipo });
+  }
+  if (trocar ? faltou || v?.id === r.id : await db.ler('visitas', r.id)) return { faltou };
+  emDia(r); await db.salvar('visitas', r); c.veio = true;
+  if (trocar) for (const i of ja) if (!arquivos.includes(i)) await db.apagar('arquivos', i); // tirada no outro celular
+  if (!faltou) { copia.marcas[r.id] = marcaDe(r, await db.idsDe(r.id)); await salvarCopia(); }
+  return { faltou, veio: true };
 }
 async function trazerCopias() {
   let n = 0, faltou = 0, falhou = 0;
   for (const c of achadas) {
-    try {
-      const x = await chamar('copiaLer', { id: c.id }), { arquivos = [], ...r } = x.visita;
-      if (conferirVisita(r).id !== c.id) throw new Error('A cópia não confere.');
-      for (const i of arquivos) {
-        if (!x.tem.includes(i)) { faltou++; continue; }
-        const a = conferirArquivo((await chamar('copiaArquivoLer', { id: c.id, arquivo: i })).arquivo);
-        if (a.visita === r.id) await db.salvar('arquivos', { ...a, tipo: rotulosDe(r)[a.id] || a.tipo });
-      }
-      if (!(await db.ler('visitas', r.id))) { emDia(r); await db.salvar('visitas', r); n++; }
-    } catch (e) { falhou++; if (e.code !== 'ERROR' && !navigator.onLine) break; }
+    try { const z = await trazerUma(c); faltou += z.faltou; if (z.veio) n++; } catch (e) { falhou++; if (e.code !== 'ERROR' && !navigator.onLine) break; }
   }
   achadas = []; if (falhou) await procurarCopias().catch(() => {});
   aviso(`${n} visita(s) trazida(s) para este celular.${faltou ? ` ${faltou} arquivo(s) não tinham chegado à cópia: confira as fotos.` : ''}${falhou ? ' Parte não veio. Tente de novo.' : ''}`);
@@ -225,10 +298,22 @@ async function gravar(k) {
 }
 
 /* ───── Posição ───── */
-const gps = () => new Promise((ok, no) => navigator.geolocation
-  ? navigator.geolocation.getCurrentPosition(p => ok((pos = { lat: +p.coords.latitude.toFixed(7), lng: +p.coords.longitude.toFixed(7), acc: Math.round(p.coords.accuracy), ...(p.coords.altitude != null ? { alt: Math.round(p.coords.altitude * 10) / 10 } : {}), at: new Date().toISOString() })),
-    e => no(new Error(e.code === 1 ? 'Libere a localização para este site nas permissões do navegador.' : 'Sem sinal de GPS. Vá para um local aberto e tente de novo.')), { enableHighAccuracy: true, timeout: 30000, maximumAge: 0 })
-  : no(new Error('Este aparelho não informa a localização.')));
+const GPS_BOM = 10, GPS_ESPERA = 15000; // metros; tempo esperando melhorar depois do primeiro sinal
+/** Espera o GPS chegar a 10 m. Passado o tempo, fica com o melhor ponto. rapido: serve o primeiro, só para achar lotes perto. */
+const gps = rapido => new Promise((ok, no) => {
+  if (!navigator.geolocation) return no(new Error('Este aparelho não informa a localização.'));
+  let m = null, id, t, fim = false;
+  const acaba = e => { if (fim) return; fim = true; clearTimeout(t); navigator.geolocation.clearWatch(id); if (!m) return no(new Error(e?.code === 1 ? 'Libere a localização para este site nas permissões do navegador.' : 'Sem sinal de GPS. Vá para um local aberto e tente de novo.')); pos = m; if (!rapido) aviso(m.acc > 30 ? `GPS com precisão baixa: ± ${m.acc} m. Se puder, vá para um local aberto e capture de novo.` : `GPS capturado: ± ${m.acc} m.`); ok(m); };
+  t = setTimeout(acaba, 30000);
+  id = navigator.geolocation.watchPosition(p => {
+    if (fim) return;
+    const c = p.coords, g = { lat: +c.latitude.toFixed(7), lng: +c.longitude.toFixed(7), acc: Math.round(c.accuracy), ...(c.altitude != null ? { alt: Math.round(c.altitude * 10) / 10 } : {}), at: new Date().toISOString() };
+    if (!m) { clearTimeout(t); t = setTimeout(acaba, GPS_ESPERA); }
+    if (!m || g.acc <= m.acc) m = g;
+    if (rapido || m.acc <= GPS_BOM) acaba(); else aviso(`GPS: ± ${m.acc} m. Fique parado, está melhorando…`);
+  }, e => { if (e.code === 1 || !m) acaba(e); }, { enableHighAccuracy: true, timeout: 30000, maximumAge: 0 });
+  if (fim) navigator.geolocation.clearWatch(id);
+});
 function dist(a, b, c, d) { const r = Math.PI / 180, x = (d - b) * r * Math.cos(((a + c) / 2) * r), y = (c - a) * r; return Math.hypot(x, y) * 6371; }
 const km = x => (x < 1 ? Math.round(x * 1000) + ' m' : x.toFixed(1).replace('.', ',') + ' km');
 
@@ -255,12 +340,19 @@ function relacao(g, l) {
   return d == null ? 'Lote sem posição no mapa' : !d ? 'Dentro do terreno do lote no mapa' + conf : `A ${km(d)} do ${l.g ? 'terreno' : 'ponto'} do lote no mapa` + conf;
 }
 
+/** Outra visita deste celular, em outro lote, com o mesmo ponto: costuma ser GPS que não atualizou. */
+async function pontoRepetido() {
+  if (!v.geo) return '';
+  const o = (await db.todos('visitas')).find(r => r.id !== v.id && r.estado !== 'apagada' && r.geo && (r.lote || r.id) !== (v.lote || v.id) && dist(v.geo.lat, v.geo.lng, r.geo.lat, r.geo.lng) < .003);
+  return o ? `<div class="aviso"><b>Este GPS é o mesmo ponto da visita no ${esc(o.lote || 'lote novo')}.</b> Se você está em outro lugar, capture de novo.</div>` : '';
+}
+
 /* ───── Telas ───── */
 function desenhar() {
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.ir === tela));
   $('#nav').hidden = !ap.token || tela === 'form'; rede();
   if (!ap.token) return telaRegistro();
-  return { lotes: telaLotes, lote: telaLote, visitas: telaVisitas, ajustes: telaAjustes, form: telaForm, novo: telaNovo }[tela]();
+  return { lotes: telaLotes, lote: telaLote, visitas: telaVisitas, ajustes: telaAjustes, pedido: telaPedido, form: telaForm, novo: telaNovo }[tela]();
 }
 function rede() { $('#rede').textContent = navigator.onLine ? 'com internet' : 'sem internet'; $('#rede').className = navigator.onLine ? 'on' : ''; }
 function ir(t) { tela = t; scrollTo(0, 0); return desenhar(); }
@@ -268,6 +360,7 @@ let convite = null;
 const instalado = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const instalar = () => (instalado() ? '' : `<div class="aviso"><b>Instale o app na tela inicial.</b> Assim ele abre sem internet e o celular protege melhor os dados. ${ap.token ? (/iPhone|iPad/.test(navigator.userAgent) ? 'No app instalado, faça o cadastro de novo com o mesmo telefone: suas visitas voltam depois da liberação.' : '') : 'Faça isso antes do cadastro.'}${convite ? '<button class="b s" data-instalar>Instalar agora</button>' : `<br>${/iPhone|iPad/.test(navigator.userAgent) ? 'No Safari, toque em Compartilhar e depois em “Adicionar à Tela de Início”.' : 'No Chrome, toque nos três pontos e depois em “Adicionar à tela inicial”.'} Não use o app por dentro do WhatsApp.`}</div>`);
 function telaRegistro() {
+  if (embutido) { main.innerHTML = `<div class="capa"><img src="./stengeo-logo.png" alt="StenGEO"><h1>Cadastro de campo</h1></div>${avisoEmbutido()}`; return; }
   main.innerHTML = `<div class="capa"><img src="./stengeo-logo.png" alt="StenGEO"><h1>Cadastro de campo</h1><p>LD 138 kV Novo Caladinho II – Humaitá</p></div>${instalar()}<form id="reg" class="bloco"><h2>Faça seu cadastro</h2><p class="m">Precisa de internet só desta vez. A coordenação libera seu acesso.</p><label class="campo"><span>Nome completo</span><input name="nome" required autocomplete="name"></label><label class="campo"><span>WhatsApp com DDD</span><input name="telefone" type="tel" required autocomplete="tel"></label><label class="campo"><span>E-mail (opcional)</span><input name="email" type="email" autocomplete="email"></label><label class="campo"><span>Função</span><select name="funcao" required>${op(FUNCOES)}</select></label><button class="b">Enviar cadastro</button></form>`;
   $('#reg').onsubmit = seguro(async e => {
     e.preventDefault(); const b = e.submitter; b.disabled = true;
@@ -299,22 +392,23 @@ async function avisoEndereco() {
 }
 /** Onde estão os dados desta pessoa: o que falta terminar, enviar e copiar. */
 async function meusDados() {
-  const l = await abertas(), pend = l.filter(x => x.estado === 'pendente').length, rasc = l.filter(x => x.estado === 'rascunho'), parado = rasc.filter(x => Date.now() - Date.parse(x.mudou || x.inicio) > 864e5).length, falta = await faltaCopiar(l);
+  const prot = (await navigator.storage?.persisted?.()) !== false, l = await abertas(), pend = l.filter(x => x.estado === 'pendente').length, rasc = l.filter(x => x.estado === 'rascunho'), parado = rasc.filter(x => Date.now() - Date.parse(x.mudou || x.inicio) > 864e5).length, falta = await faltaCopiar(l);
   if (ap.user?.status === 'Removido') return `<div class="aviso"><b>Refaça seu cadastro.</b> A coordenação removeu este aparelho. As ${l.length} visita(s) guardadas aqui continuam no celular. <button class="b" data-refazer>Refazer cadastro</button></div>`;
   const traz = achadas.length ? `<div class="aviso"><b>${achadas.length} visita(s) sua(s) estão guardadas no Google e não estão neste celular.</b><br>${achadas.slice(0, 5).map(c => esc(`${c.lote || 'Lote fora da lista'} · ${new Date(c.atualizada).toLocaleDateString('pt-BR')}`)).join('<br>')}<button class="b" data-trazer>Trazer para este celular</button></div>` : '';
   if (!l.length) return traz;
-  return `${traz}<section class="bloco dadosv"><h2>Suas visitas neste celular</h2>${pend ? `<p><b>${pend}</b> esperando envio</p>` : ''}${rasc.length ? `<p><b>${rasc.length}</b> por terminar${parado ? ` <span class="chip at">${parado} parada(s) há mais de 1 dia</span>` : ''}</p>` : ''}<p class="m">${falta ? `⚠ ${falta} ainda sem cópia no Google. ${navigator.onLine ? (semCopia ? 'A cópia automática não está disponível agora.' : 'Copiando…') : 'A cópia é feita quando houver internet.'}` : `✓ Cópia de segurança no Google em dia${copia.em ? ', ' + new Date(copia.em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : ''}`}</p><div class="linha">${pend ? `<button class="b" data-enviar ${enviando ? 'disabled' : ''}>${enviando ? 'Enviando…' : 'Enviar agora'}</button>` : ''}<button class="b s" data-ir="visitas">${rasc.length ? 'Terminar visitas' : 'Ver visitas'}</button></div></section>`;
+  return `${traz}<section class="bloco dadosv"><h2>Suas visitas neste celular</h2>${pend ? `<p><b>${pend}</b> esperando envio</p>` : ''}${rasc.length ? `<p><b>${rasc.length}</b> por terminar${parado ? ` <span class="chip at">${parado} parada(s) há mais de 1 dia</span>` : ''}</p>` : ''}<p class="m">${falta ? `⚠ ${falta} ainda sem cópia no Google. ${navigator.onLine ? (semCopia ? 'A cópia automática não está disponível agora.' : 'Copiando…') : 'A cópia é feita quando houver internet.'}` : `✓ Cópia de segurança no Google em dia${copia.em ? ', ' + new Date(copia.em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : ''}`}${prot ? '' : '<br>⚠ O celular ainda não garantiu estes dados. Instale o app na tela inicial e envie todo dia.'}</p><div class="linha">${pend ? `<button class="b" data-enviar ${enviando ? 'disabled' : ''}>${enviando ? 'Enviando…' : 'Enviar agora'}</button>` : ''}<button class="b s" data-ir="visitas">${rasc.length ? 'Terminar visitas' : 'Ver visitas'}</button></div></section>`;
 }
 async function telaLotes() {
   const espera = ap.user?.status !== 'Ativo' && ap.user?.status !== 'Removido', dados = await meusDados(), un = unicos(lotes), da = un.filter(x => x.cb), disp = da.filter(FILTROS.disp[1]).length; // da: só os que têm código da Âmbar contam, como no painel
   const feitos = da.filter(FILTROS.feitos[1]).length, prio = da.filter(prioridade).length;
-  main.innerHTML = `${lotes.length ? `<section class="resumo"><p>Olá, ${esc(String(ap.user?.nome || '').split(' ')[0])}</p><strong>${feitos} <small>de ${da.length} lotes da Âmbar visitados</small></strong><div class="barra"><i style="width:${100 * feitos / (da.length || 1)}%"></i></div>${prio || disp ? `<p>${[prio && prio + ' para confirmar em campo', disp && disp + ' não precisam de visita'].filter(Boolean).join(' · ')}</p>` : ''}</section>` : '<h1>Lotes</h1>'}${espera ? `<div class="aviso">Seu cadastro ${ap.user?.status === 'Bloqueado' ? 'está bloqueado' : 'aguarda liberação'}. A lista de lotes aparece depois que a coordenação ativar. <button class="b s" data-enviar>Verificar liberação</button></div>` : ''}${await avisoEndereco()}${dados}
+  main.innerHTML = `${lotes.length ? `<section class="resumo"><p>Olá, ${esc(String(ap.user?.nome || '').split(' ')[0])}</p><strong>${feitos} <small>de ${da.length} lotes da Âmbar visitados</small></strong><div class="barra"><i style="width:${100 * feitos / (da.length || 1)}%"></i></div>${prio || disp ? `<p>${[prio && prio + ' para confirmar em campo', disp && disp + ' não precisam de visita'].filter(Boolean).join(' · ')}</p>` : ''}</section>` : '<h1>Lotes</h1>'}${espera ? `<div class="aviso">Seu cadastro ${ap.user?.status === 'Bloqueado' ? 'está bloqueado' : 'aguarda liberação'}. ${ap.user?.status === 'Bloqueado' ? '' : 'Você já pode preencher visitas: elas ficam guardadas e são enviadas sozinhas depois da liberação. O nome e os dados dos proprietários só aparecem depois dela.'} <button class="b s" data-enviar>Verificar liberação</button></div>` : ''}${embutido ? avisoEmbutido() : ''}${avisoVelho()}${avisoPedidos()}${await avisoEndereco()}${dados}
   ${!base ? '' : `<h2>Escolha o lote</h2><input id="q" type="search" placeholder="Código, proprietário, imóvel ou estrutura" aria-label="Buscar lote" value="${esc(busca)}"><div class="linha"><button class="b" data-perto>Perto de mim</button><button class="b s" data-ir="novo">Lote fora da lista</button></div><div class="filtros">${Object.entries(FILTROS).map(([k, f]) => [k, f[0], un.filter(f[1]).length]).filter(f => f[2] || f[0] === filtro).map(([k, t, n]) => `<button data-filtro="${k}" class="${k === filtro ? 'on' : ''}">${t} <b>${n}</b></button>`).join('')}</div>
   <p class="m">Lista atualizada em ${new Date(base.em).toLocaleString('pt-BR')}</p><div id="lista" style="display:grid;gap:10px">${cartoes()}</div>`}`;
   if (base) $('#q').oninput = e => { busca = e.target.value; $('#lista').innerHTML = cartoes(); };
 }
 let loteAtual;
-function croqui(l) {
+const posAtual = () => pos;
+function croqui(l, pos = posAtual()) {
   if (!l.g && !l.lat) return '';
   const p = l.g ? l.g.flat() : [[l.lat - .004, l.lon - .004], [l.lat + .004, l.lon + .004]], la = p.map(x => x[0]), lo = p.map(x => x[1]), k = Math.cos(l.lat * Math.PI / 180);
   let [a0, a1, o0, o1] = [Math.min(...la), Math.max(...la), Math.min(...lo), Math.max(...lo)]; const s = Math.max(a1 - a0, (o1 - o0) * k) * .7, ca = (a0 + a1) / 2, co = (o0 + o1) / 2;
@@ -325,9 +419,9 @@ function croqui(l) {
 const plantas = c => { const p = (base.ant || []).filter(a => a.c.includes(c)).map(a => a.p); return p.length ? ` (planta ${p.join(', ')})` : ''; };
 async function telaLote() {
   const l = lotes.find(x => x.c === loteAtual); if (!l) return ir('lotes');
-  const abertasAqui = (await abertas()).filter(r => r.lote === l.c && r.estado === 'rascunho'), aberta = abertasAqui.length, fi = fichaDe(l.c); if (tela !== 'lote') return;
+  const doLote = (await db.todos('visitas')).filter(r => r.lote === l.c), abertasAqui = doLote.filter(r => r.estado === 'rascunho'), feito = l.cd || doLote.filter(r => r.tipo === 'cadastro' && ['pendente', 'enviada'].includes(r.estado)).map(r => new Date(r.fim || r.inicio).toLocaleDateString('pt-BR')).pop(), aberta = abertasAqui.length, fi = fichaDe(l.c); if (tela !== 'lote') return;
   main.innerHTML = `<button class="b s" data-ir="lotes">← Lotes</button><section class="bloco"><h1>${esc(l.c)}</h1><p class="nome">${esc(l.n)}</p><dl class="dados">${[['Proprietário', fi.nome?.[0]], ['Telefone', fi.telefone?.[0]], ['Código da Âmbar', l.cb], ['Situação fundiária', l.sf], ['Município', l.m], ['Gleba', l.gl], ['Trecho', trecho(l)], ['Estruturas', l.e || (l.sg ? 'nenhuma' : '')], ['Posição no mapa', l.op], ['Matrícula', l.sg ? l.mat || 'não informada' : ''], ['Área da faixa (Âmbar)', l.af ? String(l.af).replace('.', ',').replace(/ ?(ha)?$/, ' ha') : l.cb ? 'Não informada pela Âmbar' : ''], ['Área da faixa por outra fonte', l.fs], ['Área total da parcela (SIGEF)', l.area > 0 ? String(l.area).replace('.', ',') + ' ha' : ''], ['Programado para', l.p]].filter(x => x[1]).map(x => `<div><dt>${x[0]}</dt><dd>${esc(x[1])}</dd></div>`).join('')}</dl><p>${selo(l)} <span class="chip">${esc(l.a)}</span> ${l.au ? `<span class="chip">Autorização: ${esc(l.au)}</span>` : ''}</p></section>${prioridade(l) ? '<div class="aviso"><b>Prioridade.</b> A empresa anterior já levantou este lote' + plantas(l.c) + '. Confirme se houve mudança.</div>' : ''}${COR[l.s] === 'ds' ? '<div class="aviso"><b>Não precisa de visita.</b> A Âmbar tirou este lote da programação.</div>' : ''}${/^Sem posição/.test(l.op || '') ? '<div class="aviso"><b>Lote sem ponto no mapa.</b> A Âmbar não informou onde ele fica. O GPS da sua visita vai marcar a posição.</div>' : /^A confirmar/.test(l.op || '') ? '<div class="aviso"><b>Posição a confirmar.</b> Confira com o proprietário se este é mesmo o lote.</div>' : ''}${l.j ? `<div class="aviso">Pode ser a mesma propriedade de ${esc(l.j)}. Confira com o proprietário.</div>` : ''}
-  ${abertasAqui.map(r => `<div class="aviso"><b>Você já começou neste lote: ${esc(TIPOS[r.tipo].toLowerCase())}</b>, em ${new Date(r.inicio).toLocaleDateString('pt-BR')}.<button class="b" data-abrir="${r.id}">Continuar</button></div>`).join('')}<h2>Como foi a visita?</h2><button class="b ${aberta ? 's' : ''}" data-iniciar="cadastro">Fui atendido: fazer cadastro</button><button class="b s" data-iniciar="tentativa">Não consegui: registrar tentativa de acesso (RTA)</button>${eFlorestal(ap.user) ? '<h2>Engenheiro florestal</h2><button class="b s" data-iniciar="florestal">Levantamento florestal (anexos 7.6 e 7.7)</button>' : ''}${l.lat ? `<a class="b s" style="text-align:center;text-decoration:none" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${l.lat},${l.lon}">Traçar rota no Google Maps</a>` : ''}${croqui(l)}`;
+  ${abertasAqui.map(r => `<div class="aviso"><b>Você já começou neste lote: ${esc(TIPOS[r.tipo].toLowerCase())}</b>, em ${new Date(r.inicio).toLocaleDateString('pt-BR')}.<button class="b" data-abrir="${r.id}">Continuar</button></div>`).join('')}${feito ? `<div class="aviso"><b>Este lote já tem cadastro, de ${esc(feito)}.</b> Só faça outro se algo mudou ou se a coordenação pediu.</div>` : +l.t ? `<div class="aviso">Este lote já teve ${esc(l.t)} visita(s) sem cadastro. Situação: ${esc(l.a)}.</div>` : ''}<h2>Como foi a visita?</h2><button class="b ${aberta || feito ? 's' : ''}" data-iniciar="cadastro">${feito ? 'Fazer outro cadastro neste lote' : 'Fui atendido: fazer cadastro'}</button><button class="b s" data-iniciar="tentativa">Não consegui: registrar tentativa de acesso (RTA)</button>${eFlorestal(ap.user) ? '<h2>Engenheiro florestal</h2><button class="b s" data-iniciar="florestal">Levantamento florestal (anexos 7.6 e 7.7)</button>' : ''}${l.lat ? `<a class="b s" style="text-align:center;text-decoration:none" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${l.lat},${l.lon}">Traçar rota no Google Maps</a>` : ''}${croqui(l)}`;
 }
 /** Lote que não está na lista. Antes de cadastrar do zero, mostra os lotes que podem ser o mesmo: cada lote só pode contar uma vez. */
 let buscaNovo = '';
@@ -346,23 +440,25 @@ function telaNovo() {
 const DIAS_APAGADAS = 30;
 async function esvaziarApagadas() { for (const r of await db.todos('visitas')) if (r.estado === 'apagada' && Date.now() - Date.parse(r.apagadaEm) > DIAS_APAGADAS * 864e5) { for (const i of await db.idsDe(r.id)) await db.apagar('arquivos', i); await db.apagar('visitas', r.id); } }
 async function telaVisitas() {
-  await esvaziarApagadas(); const tudo = (await db.todos('visitas')).sort((a, b) => (a.inicio < b.inicio ? 1 : -1)), l = tudo.filter(r => r.estado !== 'apagada'), fora = tudo.filter(r => r.estado === 'apagada'), T = { rascunho: ['Por terminar', ''], pendente: ['Esperando envio', 'at'], enviada: ['Enviada e conferida', 'ok'] }, pend = l.some(r => r.estado === 'pendente'), guardada = {};
+  await esvaziarApagadas(); const tudo = (await db.todos('visitas')).sort((a, b) => (a.inicio < b.inicio ? 1 : -1)), l = tudo.filter(r => r.estado !== 'apagada'), apagadas = tudo.filter(r => r.estado === 'apagada'), outras = fora.filter(e => !tudo.some(r => r.id === e.id)), T = { rascunho: ['Por terminar', ''], pendente: ['Esperando envio', 'at'], enviada: ['Enviada e conferida', 'ok'] }, pend = l.some(r => r.estado === 'pendente'), guardada = {};
   for (const r of l) if (r.estado !== 'enviada') guardada[r.id] = copia.marcas[r.id] === marcaDe(r, await db.idsDe(r.id));
   if (tela !== 'visitas') return;
-  main.innerHTML = `<h1>Visitas deste aparelho</h1>${pend ? `<button class="b" data-enviar ${enviando ? 'disabled' : ''}>${enviando ? 'Enviando…' : 'Enviar agora'}</button>` : ''}<p class="m">Só a visita <b>Enviada e conferida</b> chegou à coordenação, com todas as fotos. Termine e envie todo dia.</p>${l.map(r => `<div class="cartao"><span class="topo"><b>${esc(r.lote || 'Lote novo, código no envio')}${r.rai ? ' · ' + esc(r.rai) : ''}</b><span class="chip ${r.erro ? 'er' : T[r.estado][1]}">${T[r.estado][0]}</span></span><span>${r.tipo === 'cadastro' ? 'Cadastro: ' + esc(r.dados.nome || 'sem nome') : r.tipo === 'florestal' ? 'Levantamento florestal' : 'Tentativa: ' + esc(r.dados.resultado || 'sem resultado')}</span><span class="m">${new Date(r.inicio).toLocaleString('pt-BR')}${r.id in guardada ? (guardada[r.id] ? ' · ✓ cópia no Google' : ' · ainda sem cópia') : ''}</span>${r.erro ? `<span class="m" style="color:#a01f17">${esc(r.erro)}</span>` : ''}${r.estado === 'rascunho' ? `<div class="linha"><button class="b" data-abrir="${r.id}">Continuar</button><button class="b p" data-apagar="${r.id}">Apagar</button></div>` : r.estado === 'pendente' && !r.confirmada ? `<button class="b s" data-reabrir="${r.id}">Reabrir para corrigir</button>` : r.estado === 'enviada' && r.lote ? `<button class="b s" data-lote="${esc(r.lote)}">Nova visita neste lote</button>` : ''}</div>`).join('') || '<p>Nenhuma visita ainda.</p>'}${fora.length ? `<details class="bloco"><summary>Apagadas (${fora.length})</summary><p class="m">Ficam aqui por 30 dias, com as fotos. Depois saem do celular.</p>${fora.map(r => `<div class="cartao"><b>${esc(r.lote || 'Lote novo')}</b><span class="m">${esc(TIPOS[r.tipo])} · ${new Date(r.inicio).toLocaleString('pt-BR')}</span><button class="b s" data-recuperar="${r.id}">Recuperar</button></div>`).join('')}</details>` : ''}`;
+  main.innerHTML = `<h1>Visitas deste aparelho</h1>${pend ? `<button class="b" data-enviar ${enviando ? 'disabled' : ''}>${enviando ? 'Enviando…' : 'Enviar agora'}</button>` : ''}<p class="m">Só a visita <b>Enviada e conferida</b> chegou à coordenação, com todas as fotos. Termine e envie todo dia.</p>${avisoVelho()}${avisoPedidos()}${pend && !navigator.onLine ? '<div class="aviso">Sem internet agora. Se for demorar, guarde também uma cópia em arquivo.<button class="b s" data-exportar>Baixar cópia (.zip)</button></div>' : ''}${l.map(r => `<div class="cartao"><span class="topo"><b>${esc(r.lote || 'Lote novo, código no envio')}${r.rai ? ' · ' + esc(r.rai) : ''}</b><span class="chip ${r.erro ? 'er' : T[r.estado][1]}">${T[r.estado][0]}</span></span><span>${r.tipo === 'cadastro' ? 'Cadastro: ' + esc(r.dados.nome || 'sem nome') : r.tipo === 'florestal' ? 'Levantamento florestal' : 'Tentativa: ' + esc(r.dados.resultado || 'sem resultado')}</span><span class="m">${new Date(r.inicio).toLocaleString('pt-BR')}${r.id in guardada ? (guardada[r.id] ? ' · ✓ cópia no Google' : ' · ainda sem cópia') : ''}</span>${r.erro ? `<span class="m" style="color:#a01f17">${esc(r.erro)}</span>` : ''}${r.estado === 'rascunho' && copia.conflito?.[r.id] ? `<div class="aviso">Você continuou esta visita no outro celular ou navegador, e lá está mais novo. Se abrir aqui, vale o que está aqui.<button class="b s" data-trocar="${r.id}">Usar a do outro celular</button></div>` : ''}${r.estado === 'rascunho' ? `<div class="linha"><button class="b" data-abrir="${r.id}">Continuar</button><button class="b p" data-apagar="${r.id}">Apagar</button></div>` : r.estado === 'pendente' && !r.confirmada ? `<button class="b s" data-reabrir="${r.id}">Reabrir para corrigir</button>` : r.estado === 'enviada' && r.lote ? `<button class="b s" data-lote="${esc(r.lote)}">Nova visita neste lote</button>` : ''}</div>`).join('') || '<p>Nenhuma visita ainda.</p>'}${outras.length ? `<details class="bloco"><summary>Enviadas por outro celular ou navegador (${outras.length})</summary><p class="m">Já estão com a coordenação. Aqui é só para consulta.</p>${outras.map(e => `<div class="cartao ok"><b>${esc(e.lote)}${e.rai ? ' · ' + esc(e.rai) : ''}</b><span class="m">${esc(TIPOS[e.tipo])} · ${new Date(e.inicio).toLocaleString('pt-BR')}${e.completa ? '' : ' · faltam arquivos'}</span></div>`).join('')}</details>` : ''}${apagadas.length ? `<details class="bloco"><summary>Apagadas (${apagadas.length})</summary><p class="m">Ficam aqui por 30 dias, com as fotos. Depois saem do celular.</p>${apagadas.map(r => `<div class="cartao"><b>${esc(r.lote || 'Lote novo')}</b><span class="m">${esc(TIPOS[r.tipo])} · ${new Date(r.inicio).toLocaleString('pt-BR')}</span><button class="b s" data-recuperar="${r.id}">Recuperar</button></div>`).join('')}</details>` : ''}`;
 }
 async function telaAjustes() {
   let n = 0; for (const r of await db.todos('visitas')) if (r.estado === 'enviada') n += (await db.idsDe(r.id)).length;
   const prot = await navigator.storage?.persisted?.(), pronto = Boolean(navigator.serviceWorker?.controller); if (tela !== 'ajustes') return;
   main.innerHTML = `<h1>Ajustes</h1><section class="bloco"><p class="nome">${esc(ap.user?.nome)}</p><p class="m">${esc(ap.user?.funcao)} · versão ${VERSAO}</p><p><span class="chip ${ap.user?.status === 'Ativo' ? 'ok' : 'at'}">${esc(ap.user?.status)}</span></p></section><button class="b s" data-enviar>Verificar liberação e atualizar lotes</button>${instalar()}<details class="bloco"><summary>Como usar o app</summary><ol class="ajuda"><li>Em <b>Lotes</b>, busque o código ou toque em <b>Perto de mim</b> e abra o lote.</li><li>Se foi atendido, toque em <b>Fazer cadastro</b>. Se não conseguiu, em <b>Registrar tentativa</b>.</li><li>Confirme o lote. O que já temos dele aparece preenchido: toque em <b>Confere</b> ou em <b>Substituir</b>.</li><li>Responda as outras etapas. Tudo é salvo sozinho. Pode sair e continuar depois.</li><li>Nas descrições, toque em <b>Falar em vez de escrever</b> e conte o que viu. Funciona sem internet. O texto aparece no campo quando houver sinal: leia e corrija. Fale você. Só grave outra pessoa se ela concordar.</li><li>Se o lote não existe na lista, use <b>Lote fora da lista</b> e cadastre do zero.</li><li>No fim, capture o GPS, tire as fotos e toque em <b>Concluir visita</b>.</li><li>Com internet, o envio é automático. A visita chegou quando aparece <b>Enviada e conferida</b>.</li></ol></details>
-  <h2>Segurança dos dados</h2><section class="bloco"><p>${pronto ? '✓ Funciona sem internet' : '⚠ Ainda não está pronto para uso sem internet. Reabra com internet.'}</p><p>${prot ? '✓ O celular não apaga os dados sozinho' : '⚠ O celular pode apagar os dados se ficar sem espaço. Instale o app na tela inicial e envie todo dia.'}</p><p class="m">Visitas não enviadas ganham uma cópia no Google sempre que há internet. Os nomes, CPF e telefones dos proprietários ficam neste celular para uso em campo: não empreste o aparelho e use bloqueio de tela. Limpar os dados do navegador apaga o que está no celular.</p><button class="b s" data-procurar>Buscar visitas minhas guardadas no Google</button></section>
-  <h2>Cópia em arquivo</h2><p class="m">Use se for ficar muitos dias sem internet. Contém dados pessoais: guarde só em local da StenGEO.</p><div class="linha"><button class="b s" data-exportar>Baixar cópia</button><label class="b s">Restaurar cópia<input type="file" id="imp" accept=".json,application/json"></label></div><h2>Espaço</h2><p class="m">${n} arquivo(s) de visitas já enviadas continuam neste celular.</p>${n ? '<button class="b p" data-limpar>Apagar do celular os arquivos já enviados</button>' : ''}`;
+  <h2>Segurança dos dados</h2><section class="bloco"><p>${pronto ? '✓ Funciona sem internet' : '⚠ Ainda não está pronto para uso sem internet. Reabra com internet.'}</p><p>${prot ? '✓ Armazenamento protegido: o celular não apaga os dados sozinho' : '⚠ Armazenamento não protegido: o celular pode apagar os dados se ficar sem espaço. Instale o app na tela inicial e envie todo dia.'}</p><p class="m">Visitas não enviadas ganham uma cópia no Google sempre que há internet. O que você começou em outro celular ou navegador, com o mesmo telefone, aparece aqui sozinho. Os nomes, CPF e telefones dos proprietários ficam neste celular para uso em campo: não empreste o aparelho e use bloqueio de tela. Limpar os dados do navegador apaga o que está no celular.</p><button class="b s" data-procurar>Buscar visitas minhas guardadas no Google</button></section>
+  <h2>Cópia em arquivo</h2><p class="m">Use se for ficar muitos dias sem internet. É um arquivo .zip com uma pasta para cada visita, e as fotos abrem em qualquer computador. Contém dados pessoais: guarde só em local da StenGEO.</p><div class="linha"><button class="b s" data-exportar>Baixar cópia (.zip)</button><label class="b s">Restaurar cópia<input type="file" id="imp" accept=".zip,.json,application/zip,application/json"></label></div><h2>Espaço</h2><p class="m">${n} arquivo(s) de visitas já enviadas continuam neste celular.</p>${n ? '<button class="b p" data-limpar>Apagar do celular os arquivos já enviados</button>' : ''}`;
   $('#imp').onchange = seguro(async e => {
-    const j = JSON.parse(await e.target.files[0].text()); if (j.app !== 'stengeo-campo') throw new Error('Este arquivo não é uma cópia do app.');
+    const arq = e.target.files[0], z = /\.json$/i.test(arq.name) ? null : await lerZip(arq), j = JSON.parse(await (z ? z['copia.json'] || new Blob(['{}']) : arq).text());
+    if (z) for (const a of j.arquivos || []) a.data = z[a.em] ? await dataDe(z[a.em], a.mime) : '';
+    if (j.app !== 'stengeo-campo') throw new Error('Este arquivo não é uma cópia do app.');
     let c = 0; const tem = new Set((await db.todos('visitas')).map(x => x.id));
     if (!Array.isArray(j.visitas) || !Array.isArray(j.arquivos)) throw new Error('Este arquivo não é uma cópia do app.');
     j.visitas.forEach(conferirVisita); j.arquivos.forEach(conferirArquivo);
-    for (const r of j.visitas) if (!tem.has(r.id)) { for (const a of j.arquivos.filter(a => a.visita === r.id)) await db.salvar('arquivos', a); await db.salvar('visitas', r); c++; }
+    for (const r of j.visitas) if (!tem.has(r.id)) { for (const { em, mime, ...a } of j.arquivos.filter(a => a.visita === r.id)) await db.salvar('arquivos', a); await db.salvar('visitas', r); c++; }
     aviso(`${c} visita(s) restaurada(s). As que já existiam não foram alteradas.`); ir('visitas');
   });
 }
@@ -393,6 +489,11 @@ const formulario = (campos, d, pre = '') => `<form id="f" data-pre="${esc(pre)}"
 /** Guarda cada resposta em d. todos: os campos que podem aparecer ou sumir conforme a resposta. */
 function ouvir(campos, d, todos, aoMudar) {
   $('#f').onsubmit = e => e.preventDefault();
+  $('#f').onchange = e => {
+    const c = campos.find(c => c.k === e.target.name); if (!c || !(c.tipo === 'tel' || /cpf$/i.test(c.k))) return;
+    const m = mascara(c.k, e.target.value), n = m.replace(/\D/g, '').length; if (m !== e.target.value) { e.target.value = d[c.k] = m; adiar(); }
+    if (c.tipo === 'tel' && n && n < 10) aviso('Falta algum número neste telefone. Confira o DDD.');
+  };
   $('#f').oninput = e => {
     const c = campos.find(c => c.k === e.target.name), y = scrollY; if (!c) return;
     if (c.tipo === 'area') { const alvo = $(`[name="${c.k}"]`).closest('#f').dataset.pre + c.k, l = Object.values(v.falas || {}).filter(f => f.k === alvo && f.e === 'auto'); if (l.length) { l.forEach(f => (f.e = 'ok')); pintarFalas(alvo); } } // quem corrige o texto já conferiu
@@ -427,14 +528,14 @@ function telaFicha(l, arqs, topo) {
 /** Tira das fichas a referência a uma foto apagada. */
 const soltarFoto = id => { for (const l of LISTAS) for (const x of v.dados[l.k] || []) for (const s in x.fotos) if (x.fotos[s] === id) delete x.fotos[s]; };
 /** Etapa de confirmar o lote: o que o GPS diz e o que já temos dele. */
-function localHtml() {
+function localHtml(rep) {
   const l = lotes.find(x => x.c === v.lote), n = Object.keys(v.base).filter(k => Array.isArray(v.base[k])).length;
-  return `<section class="bloco"><p class="nome">${esc(v.lote)} · ${esc(l?.n || 'Lote sem nome')}</p>${v.base.nome ? `<p>Proprietário na base: <b>${esc(v.base.nome[0])}</b></p>` : ''}<p>${v.geo ? (longe(v.geo, l) ? '⚠ ' : '✓ ') + esc(relacao(v.geo, l)) + ` <span class="m">± ${v.geo.acc} m</span>` : 'GPS ainda não capturado.'}</p>${l?.di?.length > 1 ? `<p class="m">O terreno no mapa é dividido entre ${esc(l.di.join(', '))}. Pergunte ao ocupante qual parte é dele.</p>` : ''}<button class="b s" data-gps>${v.geo ? 'Capturar GPS de novo' : 'Capturar GPS'}</button></section>${v.geo && longe(v.geo, l) ? '<div class="aviso"><b>Você está longe deste lote no mapa.</b> Confira o código antes de confirmar.</div>' : ''}<button class="b s" data-outrolote>Não é este: escolher outro lote</button><p class="m">${n ? `Já temos ${n} informações deste lote. Nas próximas etapas, confirme ou substitua cada uma.` : 'Não temos dados do proprietário deste lote. Preencha as próximas etapas.'}</p>`;
+  return `<section class="bloco"><p class="nome">${esc(v.lote)} · ${esc(l?.n || 'Lote sem nome')}</p>${v.base.nome ? `<p>Proprietário na base: <b>${esc(v.base.nome[0])}</b></p>` : ''}<p>${v.geo ? (longe(v.geo, l) ? '⚠ ' : '✓ ') + esc(relacao(v.geo, l)) + ` <span class="m">± ${v.geo.acc} m</span>` : 'GPS ainda não capturado.'}</p>${l?.di?.length > 1 ? `<p class="m">O terreno no mapa é dividido entre ${esc(l.di.join(', '))}. Pergunte ao ocupante qual parte é dele.</p>` : ''}<button class="b s" data-gps>${v.geo ? 'Capturar GPS de novo' : 'Capturar GPS'}</button></section>${v.geo && longe(v.geo, l) ? '<div class="aviso"><b>Você está longe deste lote no mapa.</b> Confira o código antes de confirmar.</div>' : ''}${rep}${v.geo && l ? croqui(l, v.geo) : ''}<button class="b s" data-outrolote>Não é este: escolher outro lote</button><p class="m">${n ? `Já temos ${n} informações deste lote. Nas próximas etapas, confirme ou substitua cada uma.` : ap.user?.status === 'Ativo' ? 'Não temos dados do proprietário deste lote. Preencha as próximas etapas.' : 'Seu acesso ainda não foi liberado, por isso os dados do proprietário não aparecem. Preencha as próximas etapas.'}</p>`;
 }
 /** Divisas do lote novo, canto a canto pelo GPS. Orienta a topografia, não vale como medição. */
 const limitesHtml = () => { const p = v.dados.limites || []; return `<h2>Cantos do terreno</h2><p class="m">Se der, vá a cada canto e marque o GPS. Ajuda a topografia a achar o lote. Não é obrigatório.</p><ol class="cantos">${p.map((x, i) => `<li>P${i + 1}: ${x.lat}, ${x.lng} <span class="m">± ${x.acc} m</span></li>`).join('')}</ol><div class="linha"><button class="b s" data-canto>Marcar canto P${p.length + 1}</button>${p.length ? '<button class="b s" data-cantofora>Apagar o último</button>' : ''}</div>`; };
 async function telaForm() {
-  const E = etapas(v), arqs = await db.arquivosDe(v.id);
+  const E = etapas(v), arqs = await db.arquivosDe(v.id), rep = await pontoRepetido(); if (!v) return;
   if (etapa > E.length) etapa = E.length;
   if (E[0].local && etapa && !v.dados.noLocal) { etapa = 0; aviso('Confirme primeiro se este é o lote.'); }
   const ult = etapa === E.length;
@@ -445,20 +546,23 @@ async function telaForm() {
   if (l && ficha != null && !v.dados[l.k]?.[ficha]) ficha = null;
   if (l && ficha != null) return telaFicha(l, arqs, topo);
   if (!ult) {
-    main.innerHTML = `${topo}<h2>${etapa + 1}. ${esc(E[etapa].titulo)}</h2>${E[etapa].anexo ? `<p class="m">Anexo ${esc(E[etapa].anexo)}</p>` : ''}${E[etapa].local ? localHtml() : ''}${l ? listaHtml(l, arqs) : ''}${formulario(E[etapa].campos, v.dados)}${E[etapa].limites ? limitesHtml() : ''}<div class="rodape">${etapa ? `<button class="b s" data-etapa="${etapa - 1}">Voltar</button>` : ''}<button class="b" data-etapa="${etapa + 1}">${l && !E[etapa].campos.length && !(v.dados[l.k] || []).length ? 'Não há: avançar' : 'Avançar'}</button></div>`;
+    main.innerHTML = `${topo}<h2>${etapa + 1}. ${esc(E[etapa].titulo)}</h2>${E[etapa].anexo ? `<p class="m">Anexo ${esc(E[etapa].anexo)}</p>` : ''}${E[etapa].local ? localHtml(rep) : ''}${l ? listaHtml(l, arqs) : ''}${formulario(E[etapa].campos, v.dados)}${E[etapa].limites ? limitesHtml() : ''}<div class="rodape">${etapa ? `<button class="b s" data-etapa="${etapa - 1}">Voltar</button>` : ''}<button class="b" data-etapa="${etapa + 1}">${l && !E[etapa].campos.length && !(v.dados[l.k] || []).length ? 'Não há: avançar' : 'Avançar'}</button></div>`;
     ouvir(E[etapa].campos, v.dados, E.flatMap(p => p.campos));
     return;
   }
   const br = emBranco(v), le = lembretes(v, arqs), rot = rotulosDe(v);
-  main.innerHTML = `${topo}<h2>${etapa + 1}. GPS, fotos e documentos</h2><button class="b ${v.geo ? 's' : ''}" data-gps>${v.geo ? 'Capturar GPS de novo' : 'Capturar GPS'}</button><p class="m">${v.geo ? `${v.geo.lat}, ${v.geo.lng} · precisão ± ${v.geo.acc} m${v.lote ? ' · ' + esc(relacao(v.geo, lotes.find(x => x.c === v.lote))) : ''}` : 'Fique no imóvel ou no ponto da tentativa.'}</p>${v.geo ? '' : `<label><input type="checkbox" id="sg" ${v.semGps ? 'checked' : ''}> Não há sinal de GPS aqui</label>`}
+  main.innerHTML = `${topo}<h2>${etapa + 1}. GPS, fotos e documentos</h2><button class="b ${v.geo ? 's' : ''}" data-gps>${v.geo ? 'Capturar GPS de novo' : 'Capturar GPS'}</button><p class="m">${v.geo ? `${v.geo.lat}, ${v.geo.lng} · precisão ± ${v.geo.acc} m${v.lote ? ' · ' + esc(relacao(v.geo, lotes.find(x => x.c === v.lote))) : ''}` : 'Fique no imóvel ou no ponto da tentativa.'}</p>${v.geo ? '' : `<label><input type="checkbox" id="sg" ${v.semGps ? 'checked' : ''}> Não há sinal de GPS aqui</label>${v.semGps ? `<label class="campo"><span>Por quê? <em>necessário</em></span><select id="mg">${op(SEM_GPS, v.motivoGps)}</select></label>` : ''}`}${rep}
   <h2>Fotos</h2><label class="campo"><span>O que a foto mostra</span><select id="tf">${op(FOTOS, v.tf || ({ cadastro: FOTOS[0], florestal: 'Benfeitoria' }[v.tipo] || 'Evidência da tentativa'))}</select></label><div class="linha"><label class="b">Tirar foto<input type="file" accept="image/*" capture="environment" data-foto="camera"></label><label class="b s">Da galeria<input type="file" accept="image/*" multiple data-foto="galeria"></label></div>
   <h2>Documentos</h2><label class="campo"><span>Tipo do documento</span><select id="td">${op(DOCS, v.td)}</select></label><div class="linha"><label class="b">Fotografar página<input type="file" accept="image/*" capture="environment" data-doc></label><label class="b s">Anexar PDF ou imagem<input type="file" accept="application/pdf,image/*" multiple data-doc></label></div>
   <div class="arqs">${arqs.map(a => `<figure>${a.data.startsWith('data:image') ? `<img alt="${esc(a.tipo)}" src="${a.data}">` : a.classe === 'audio' ? `<audio controls preload="none" src="${a.data}"></audio>` : '<div class="pdf">PDF</div>'}<figcaption>${esc(rot[a.id] || a.tipo)}</figcaption><button data-remover="${a.id}">Remover</button></figure>`).join('')}</div>
   <h2>Revisão</h2>${imp.length ? `<div class="aviso"><b>Falta para concluir:</b><br>${imp.map(i => `<button class="b s" style="margin-top:8px;width:100%" data-etapa="${i.etapa}" ${i.item != null ? `data-item="${i.item}"` : ''}>${esc(i.texto)}</button>`).join('')}</div>` : ''}${br.length ? `<p class="m">Em branco na ficha da Âmbar: ${esc(br.join(', '))}. Dá para concluir, mas a ficha fica incompleta.</p>` : ''}${le.map(t => `<p class="m">${esc(t)}</p>`).join('')}<div class="rodape"><button class="b s" data-etapa="${etapa - 1}">Voltar</button><button class="b" data-concluir ${imp.length ? 'disabled' : ''}>Concluir visita</button></div>`;
   $('#tf').onchange = e => { v.tf = e.target.value; adiar(); }; $('#td').onchange = e => { v.td = e.target.value; adiar(); };
   if ($('#sg')) $('#sg').onchange = e => { v.semGps = e.target.checked; adiar(); telaForm(); };
+  if ($('#mg')) $('#mg').onchange = e => { v.motivoGps = e.target.value; adiar(); telaForm(); };
 }
 async function iniciar(tipo, lote) {
+  if (embutido) { ir('lotes'); throw new Error('Abra o app no Chrome ou no Safari para cadastrar.'); }
+  if (abertos().length) { ir('lotes'); throw new Error('Responda primeiro a correção que a coordenação pediu.'); }
   const l = lotes.find(x => x.c === lote);
   v = { id: uuid(), tipo, lote: lote || '', num: base?.num || '', estado: 'rascunho', inicio: new Date().toISOString(), geo: null, dados: {} };
   // Cadastro de lote da lista: o que a base sabe entra para conferir, campo por campo. Só vira resposta quando a pessoa confirma.
@@ -469,7 +573,19 @@ async function iniciar(tipo, lote) {
   etapa = 0; ficha = null; await guardar(); ir('form');
   gps().then(g => { if (v && !v.geo && !v.semGps && Date.now() - Date.parse(v.inicio) < 60000) { v.geo = g; adiar(); if (tela === 'form' && etapas(v)[etapa]?.local) telaForm(); } }).catch(() => {});
 }
+async function anexarPedido(input) {
+  const p = pedidos.find(x => x.id === pedido), doc = 'doc' in input.dataset, origem = doc ? 'documento' : input.dataset.foto, tipo = $(doc ? '#td' : '#tf').value, l = lotes.find(x => x.c === p.c);
+  if (!tipo) throw new Error(doc ? 'Escolha primeiro o tipo do documento.' : 'Escolha primeiro o que a foto mostra.');
+  aviso('Preparando arquivo…');
+  for (const f of [...input.files]) {
+    const r = f.type === 'application/pdf' ? await lerPdf(f) : await prepararFoto(f, { lote: p.c, local: (l?.m || '').replace('/', ' - '), tipo, geo: respostas[p.id]?.geo || null, origem, carimbo: !doc });
+    if (r.geo) r.geo = { lat: r.geo.lat, lng: r.geo.lng, acc: r.geo.acc, at: r.geo.at };
+    await db.salvar('arquivos', { id: uuid(), visita: p.id, classe: doc ? 'documento' : 'foto', tipo, origem, ...r });
+  }
+  aviso('Arquivo salvo no aparelho.'); const y = scrollY; await telaPedido(); scrollTo(0, y);
+}
 async function anexar(input) {
+  if (tela === 'pedido') return anexarPedido(input);
   const doc = 'doc' in input.dataset, vaga = input.dataset.vaga, l = vaga && etapas(v)[etapa].lista, x = l && v.dados[l.k][ficha];
   // O carimbo da foto não leva o número da ficha, que muda se outra for removida.
   const tipo = l ? (l.fotos.length > 1 ? `${l.um} - ${l.fotos.find(f => f[0] === vaga)[1]}` : l.um) : $(doc ? '#td' : '#tf').value, origem = doc ? 'documento' : input.dataset.foto, atual = v;
@@ -486,16 +602,34 @@ async function anexar(input) {
   aviso('Arquivo salvo no aparelho.'); if (v === atual && tela === 'form') { const y = scrollY; await telaForm(); scrollTo(0, y); }
 }
 document.addEventListener('change', seguro(async e => { if (e.target.matches('[data-foto],[data-doc]') && e.target.files.length) await anexar(e.target); }));
+// Toque duplo: enquanto uma ação não termina, o segundo toque nela não faz nada. Evita visita, ficha ou envio repetido.
+const fazendo = new Set();
 document.addEventListener('click', seguro(async e => {
-  const b = e.target.closest('button'); if (!b || b.disabled) return; const d = b.dataset;
+  const b = e.target.closest('button'); if (!b || b.disabled) return; const acao = Object.keys(b.dataset)[0];
+  if (acao && fazendo.has(acao)) return;
+  fazendo.add(acao); try { await tocar(b, b.dataset); } finally { fazendo.delete(acao); }
+}));
+async function tocar(b, d) {
   if (voz.gravando() && ['sair', 'concluir', 'excluir', 'outrolote'].some(k => k in d)) await voz.parar(); // guarda o áudio antes de fechar ou mudar a visita
   if ('ir' in d) ir(d.ir);
+  else if ('trocar' in d) { if (!navigator.onLine) throw new Error('Precisa de internet.'); if (!confirm('Trocar o que está neste celular pela versão do outro? O que foi escrito só aqui sai deste celular.')) return; b.disabled = true; const z = await trazerUma({ id: d.trocar }, true); if (!z.veio) throw new Error('A versão do outro celular ainda não chegou inteira ao Google. Tente daqui a pouco.'); delete copia.conflito[d.trocar]; await salvarCopia(); ir('visitas'); aviso('Agora está igual ao outro celular.'); }
+  else if ('pedido' in d) { pedido = d.pedido; ir('pedido'); }
+  else if ('tirar' in d) { if (confirm('Remover este arquivo da resposta?')) { await db.apagar('arquivos', d.tirar); const y = scrollY; await telaPedido(); scrollTo(0, y); } }
+  else if ('gpspedido' in d) { const r = respostas[pedido]; b.disabled = true; b.textContent = 'Buscando GPS…'; try { r.geo = await gps(); await salvarRespostas(); } finally { if (tela === 'pedido') { const y = scrollY; await telaPedido(); scrollTo(0, y); } } }
+  else if ('responder' in d) {
+    const r = respostas[pedido]; clearTimeout(temporizador);
+    if (String(r.texto || '').trim().length < 3) throw new Error('Escreva o que você corrigiu, ou por que não dá para corrigir.');
+    if (!confirm('Enviar esta resposta para a coordenação?')) return;
+    r.pronta = true; await salvarRespostas(); ir('lotes'); aviso(navigator.onLine ? 'Resposta guardada. Enviando…' : 'Resposta guardada. O envio é automático quando a internet voltar.'); enviar();
+  }
+  else if ('copiar' in d) { await navigator.clipboard.writeText(location.href).catch(() => { throw new Error('Não deu para copiar. O endereço é ' + location.host); }); aviso('Endereço copiado. Cole no Chrome ou no Safari.'); }
+  else if ('atualizar' in d) { const r = await navigator.serviceWorker?.getRegistration(); await r?.update().catch(() => {}); if (r?.waiting) $('#atualizar').click(); else if (r?.installing) aviso('Baixando a versão nova. Em instantes o app reabre.'); else location.reload(); }
   else if ('enviar' in d) await enviar(true);
   else if ('refazer' in d) { ap.token = ''; await db.set('aparelho', ap); desenhar(); }
   else if ('trazer' in d) { b.disabled = true; b.textContent = 'Trazendo…'; await trazerCopias(); }
   else if ('procurar' in d) { if (ap.user?.status !== 'Ativo' || !navigator.onLine) throw new Error('Precisa de internet e do acesso liberado pela coordenação.'); b.disabled = true; try { await procurarCopias(); } finally { b.disabled = false; } if (achadas.length) ir('lotes'); else aviso('Nada para trazer. O que está guardado no Google já está neste celular ou já foi enviado.'); }
   else if ('instalar' in d) { const c = convite; convite = null; await c?.prompt(); desenhar(); }
-  else if ('perto' in d) { b.disabled = true; b.textContent = 'Buscando GPS…'; try { await gps(); } finally { desenhar(); } }
+  else if ('perto' in d) { b.disabled = true; b.textContent = 'Buscando GPS…'; try { await gps(true); } finally { desenhar(); } }
   else if ('filtro' in d) { filtro = d.filtro; const x = $('.filtros').scrollLeft; await telaLotes(); $('.filtros').scrollLeft = x; }
   else if ('gravar' in d) { b.disabled = true; try { await gravar(d.gravar); } finally { b.disabled = false; } }
   else if ('parar' in d) await voz.parar();
@@ -538,8 +672,8 @@ document.addEventListener('click', seguro(async e => {
     clearTimeout(temporizador); acertarConf(v); if (impedimentos(v, await db.arquivosDe(v.id)).length) return telaForm();
     const rot = rotulosDe(v); for (const a of await db.arquivosDe(v.id)) if (rot[a.id] && a.tipo !== rot[a.id]) await db.salvar('arquivos', { ...a, tipo: rot[a.id] });
     const na = await db.arquivosDe(v.id), n = c => na.filter(a => a.classe === c).length, na_ = n('audio');
-    if (!confirm(`Concluir ${{ cadastro: 'o cadastro', florestal: 'o levantamento florestal' }[v.tipo] || 'a tentativa'} de ${v.lote || 'lote novo'}?\n\n${n('foto')} foto(s), ${n('documento')} documento(s)${na_ ? ` e ${na_} áudio(s)` : ''}.\nDepois de enviada, a visita não muda mais: para corrigir, faça uma nova.`)) return;
-    Object.assign(v, { estado: 'pendente', fim: new Date().toISOString(), receipt: uuid(), rel: relacao(v.geo, lotes.find(x => x.c === v.lote)) }); await guardar();
+    if (!confirm(`Concluir ${{ cadastro: 'o cadastro', florestal: 'o levantamento florestal' }[v.tipo] || 'a tentativa'} de ${v.lote || 'lote novo'}?\n\n${n('foto')} foto(s), ${n('documento')} documento(s)${na_ ? ` e ${na_} áudio(s)` : ''}.\nDepois de enviada, ela não muda mais no celular: a correção é com a coordenação.`)) return;
+    Object.assign(v, { estado: 'pendente', fim: new Date().toISOString(), receipt: uuid(), rel: v.geo ? relacao(v.geo, lotes.find(x => x.c === v.lote)) : `Sem GPS: ${v.motivoGps}` }); await guardar();
     // Lê de volta o que foi gravado antes de fechar a visita.
     const lida = await db.ler('visitas', v.id), guardados = await db.idsDe(v.id);
     if (JSON.stringify(lida) !== JSON.stringify(v) || guardados.length !== na.length) { v.estado = 'rascunho'; throw new Error('O celular não gravou a visita inteira. Ela continua aberta: tente concluir de novo.'); }
@@ -550,10 +684,15 @@ document.addEventListener('click', seguro(async e => {
   else if ('apagar' in d) { if (confirm('Apagar este rascunho? Ele fica 30 dias em Apagadas, no fim da tela Visitas, e dá para recuperar.')) { const r = await db.ler('visitas', d.apagar); await db.salvar('visitas', { ...r, estado: 'apagada', apagadaEm: new Date().toISOString() }); if (copia.marcas[d.apagar]) { copia.apagar.push(d.apagar); await salvarCopia(); agendarCopia(1000); } ir('visitas'); } }
   else if ('recuperar' in d) { const { apagadaEm, ...r } = await db.ler('visitas', d.recuperar); r.estado = 'rascunho'; copia.apagar = copia.apagar.filter(x => x !== r.id); delete copia.marcas[r.id]; await salvarCopia(); emDia(r); await salvarVisita(r); agendarCopia(1000); ir('visitas'); aviso('Visita recuperada.'); }
   else if ('exportar' in d) {
-    // Em partes, para não estourar a memória do celular com muitas fotos.
-    const vs = await db.todos('visitas'), p = [`{"app":"stengeo-campo","em":"${new Date().toISOString()}","visitas":${JSON.stringify(vs)},"arquivos":[`]; let n = 0;
-    for (const r of vs) for (const i of await db.idsDe(r.id)) p.push(new Blob([(n++ ? ',' : '') + JSON.stringify(await db.ler('arquivos', i))]));
-    const u = URL.createObjectURL(new Blob([...p, ']}'], { type: 'application/json' })), a = document.createElement('a'); a.href = u; a.download = `copia-stengeo-campo-${new Date().toISOString().slice(0, 10)}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(u), 60000); }
+    const vs = await db.todos('visitas'), z = novoZip(), lista = [], limpa = t => String(t).replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim(); b.disabled = true; b.textContent = 'Preparando…';
+    try {
+      for (const r of vs) { const pasta = limpa([new Date(r.inicio).toLocaleDateString('sv'), r.lote || 'Lote novo', TIPOS[r.tipo], r.id.slice(0, 8)].join(' - ')); let n = 0;
+        for (const i of await db.idsDe(r.id)) { const { data, ...a } = await db.ler('arquivos', i), mime = data.slice(5, data.indexOf(';')), em = `${pasta}/${String(++n).padStart(2, '0')} - ${limpa(a.tipo)}.${{ 'image/jpeg': 'jpg', 'application/pdf': 'pdf', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg' }[mime] || 'webm'}`; z.por(em, bytesDe(data)); lista.push({ ...a, mime, em }); }
+        z.por(`${pasta}/registro.json`, JSON.stringify(r, null, 1)); }
+      z.por('copia.json', JSON.stringify({ app: 'stengeo-campo', em: new Date().toISOString(), visitas: vs, arquivos: lista }));
+      const u = URL.createObjectURL(z.fim()), a = document.createElement('a'); a.href = u; a.download = `Cópia StenGEO Campo - ${new Date().toLocaleDateString('sv')}.zip`; a.click(); setTimeout(() => URL.revokeObjectURL(u), 60000); aviso(`Cópia de ${vs.length} visita(s) na pasta Downloads.`);
+    } finally { b.disabled = false; b.textContent = 'Baixar cópia (.zip)'; }
+  }
   else if ('limpar' in d) {
     if (!navigator.onLine) throw new Error('Precisa de internet: o app confere com o Google antes de apagar.');
     if (!confirm('Apagar deste celular as fotos e os documentos já enviados? O app confere cada visita com o Google antes.')) return;
@@ -566,7 +705,7 @@ document.addEventListener('click', seguro(async e => {
     }
     ir('ajustes'); aviso(ficou ? `${ficou} visita(s) não foram conferidas e continuam no celular.` : 'Espaço liberado. Tudo foi conferido com o Google antes.');
   }
-}));
+}
 
 /* ───── Início ───── */
 addEventListener('online', () => { rede(); pintarFalas(); enviar(); if (v) escreverFalas(v.id); });
@@ -574,12 +713,12 @@ addEventListener('offline', () => { rede(); pintarFalas(); });
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); convite = e; if (ap && (tela === 'ajustes' || !ap.token)) { if (!document.activeElement?.matches('input,select')) desenhar(); } });
 addEventListener('pagehide', () => { if (v) guardar().catch(() => {}); });
 // Ao sair da tela (ligação, câmera, bloqueio), guarda na hora em vez de esperar.
-document.addEventListener('visibilitychange', () => { if (document.hidden) { if (v) { clearTimeout(temporizador); guardar().catch(() => {}); } } else if (ap?.token) enviar(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { if (v) { clearTimeout(temporizador); guardar().catch(() => {}); } } else if (ap?.token) enviar().then(sinc); });
 seguro(async () => {
   ap = (await db.get('aparelho')) || { id: uuid() }; await db.set('aparelho', ap);
-  copia = { ...copia, ...(await db.get('copia')) };
-  if (mudou && !ap.token && navigator.onLine && !(await db.todos('visitas')).length) { location.replace(CONFIG.novo); return; }
-  base = await db.get('base'); fichas = (await db.get('fichas')) || fichas; montarLotes(); const meio = await voz.interrompida().catch(() => null); if (meio) await salvarFala(meio).catch(() => {}); await desenhar(); if (meio) aviso('Uma gravação foi interrompida. O que já tinha sido dito está guardado na visita.'); navigator.storage?.persist?.(); enviar().then(procurarCopias).then(() => { if (achadas.length && tela === 'lotes' && document.activeElement?.id !== 'q') desenhar(); }).catch(() => {}); setInterval(() => enviar(), 120000);
+  copia = { ...copia, ...(await db.get('copia')) }; pedidos = (await db.get('pedidos')) || []; respostas = (await db.get('respostas')) || {}; fora = (await db.get('fora')) || [];
+  if (mudou && !ap.token && !embutido && navigator.onLine && !(await db.todos('visitas')).length) { location.replace(CONFIG.novo); return; }
+  base = await db.get('base'); fichas = (await db.get('fichas')) || fichas; montarLotes(); const meio = await voz.interrompida().catch(() => null); if (meio) await salvarFala(meio).catch(() => {}); await desenhar(); if (meio) aviso('Uma gravação foi interrompida. O que já tinha sido dito está guardado na visita.'); navigator.storage?.persist?.(); enviar().then(sinc); setInterval(() => enviar(), 120000);
   if ('serviceWorker' in navigator) {
     const r = await navigator.serviceWorker.register('./sw.js').catch(() => { throw new Error('O uso sem internet ainda não ficou pronto. Reabra o app com internet antes de ir a campo.'); }), mostrar = () => {
       if (!r.waiting || !navigator.serviceWorker.controller) return;
@@ -587,6 +726,7 @@ seguro(async () => {
       // Logo ao abrir ou ao voltar para o app, sem visita aberta, atualiza sozinho. As visitas ficam no banco do celular, que a atualização não toca.
       if (Date.now() - voltou < 8000 && !v && !enviando && !copiando && !document.activeElement?.matches('input,select,textarea')) $('#atualizar').click();
     };
+    setInterval(() => { if (navigator.onLine) r.update().catch(() => {}); }, 600000); // quem deixa o app aberto também recebe a versão nova
     let voltou = Date.now(); document.addEventListener('visibilitychange', () => { if (!document.hidden) { voltou = Date.now(); r.update().catch(() => {}); mostrar(); } });
      r.addEventListener('updatefound', () => r.installing?.addEventListener('statechange', mostrar));
     let pediu = false; $('#atualizar').onclick = async () => { await voz.parar(); if (v) await guardar(); pediu = true; r.waiting?.postMessage('ativar'); };
