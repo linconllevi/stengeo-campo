@@ -3,7 +3,7 @@ import { prepararFoto, lerPdf } from './photo.js';
 import * as voz from './voz.js';
 import { etapas, visivel, impedimentos, emBranco, lembretes, rotulos, nomeItem, cpfValido, documentoValido, daBase, aConferir, valorBase, acertarConf, eFlorestal, alvoDe, falasDe, nomesFalas, paraEnvio, TIPOS, LISTAS, FUNCOES, FOTOS, DOCS } from './schema.js';
 
-const VERSAO = '1.14'; // mude junto com sw.js
+const VERSAO = '1.15'; // mude junto com sw.js
 const $ = s => document.querySelector(s), main = $('#main');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const uuid = () => crypto.randomUUID();
@@ -226,7 +226,7 @@ async function gravar(k) {
 
 /* ───── Posição ───── */
 const gps = () => new Promise((ok, no) => navigator.geolocation
-  ? navigator.geolocation.getCurrentPosition(p => ok((pos = { lat: +p.coords.latitude.toFixed(7), lng: +p.coords.longitude.toFixed(7), acc: Math.round(p.coords.accuracy), at: new Date().toISOString() })),
+  ? navigator.geolocation.getCurrentPosition(p => ok((pos = { lat: +p.coords.latitude.toFixed(7), lng: +p.coords.longitude.toFixed(7), acc: Math.round(p.coords.accuracy), ...(p.coords.altitude != null ? { alt: Math.round(p.coords.altitude * 10) / 10 } : {}), at: new Date().toISOString() })),
     e => no(new Error(e.code === 1 ? 'Libere a localização para este site nas permissões do navegador.' : 'Sem sinal de GPS. Vá para um local aberto e tente de novo.')), { enableHighAccuracy: true, timeout: 30000, maximumAge: 0 })
   : no(new Error('Este aparelho não informa a localização.')));
 function dist(a, b, c, d) { const r = Math.PI / 180, x = (d - b) * r * Math.cos(((a + c) / 2) * r), y = (c - a) * r; return Math.hypot(x, y) * 6371; }
@@ -476,7 +476,7 @@ async function anexar(input) {
   if (!tipo) throw new Error(doc ? 'Escolha primeiro o tipo do documento.' : 'Escolha primeiro o que a foto mostra.');
   aviso('Preparando arquivo…');
   for (const f of [...input.files]) {
-    const r = f.type === 'application/pdf' ? await lerPdf(f) : await prepararFoto(f, { lote: atual.lote, tipo, geo: x?.lat != null ? x : atual.geo, origem, carimbo: !doc }), id = uuid();
+    const r = f.type === 'application/pdf' ? await lerPdf(f) : await prepararFoto(f, { lote: atual.lote, local: (atual.dados.municipio || lotes.find(y => y.c === atual.lote)?.m || '').replace('/', ' - '), tipo, geo: x?.lat != null ? x : atual.geo, origem, carimbo: !doc }), id = uuid();
     if (r.geo) r.geo = { lat: r.geo.lat, lng: r.geo.lng, acc: r.geo.acc, at: r.geo.at };
     await db.salvar('arquivos', { id, visita: atual.id, classe: doc ? 'documento' : 'foto', tipo, origem, ...r });
     if (x) (x.fotos ??= {})[vaga] = id;
@@ -571,7 +571,7 @@ document.addEventListener('click', seguro(async e => {
 /* ───── Início ───── */
 addEventListener('online', () => { rede(); pintarFalas(); enviar(); if (v) escreverFalas(v.id); });
 addEventListener('offline', () => { rede(); pintarFalas(); });
-addEventListener('beforeinstallprompt', e => { e.preventDefault(); convite = e; if (tela === 'ajustes' || !ap?.token) { if (!document.activeElement?.matches('input,select')) desenhar(); } });
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); convite = e; if (ap && (tela === 'ajustes' || !ap.token)) { if (!document.activeElement?.matches('input,select')) desenhar(); } });
 addEventListener('pagehide', () => { if (v) guardar().catch(() => {}); });
 // Ao sair da tela (ligação, câmera, bloqueio), guarda na hora em vez de esperar.
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (v) { clearTimeout(temporizador); guardar().catch(() => {}); } } else if (ap?.token) enviar(); });
